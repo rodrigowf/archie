@@ -75,6 +75,17 @@ logcat showed a one-line cleanup race after an `insufficient_quota` error.
 in the `session_started` frame, not in REST; a 20-line WebSocket probe settles it
 ([debugging.md](debugging.md#direct-websocket-probe)).
 
+**A headless screenshot is not proof about CSS 3D, and a screenshot taken mid-animation is not
+proof about layout.** Headless Chromium does not composite `backface-visibility` / `preserve-3d`
+reliably — not even with `--use-gl=swiftshader`. For anything flipped, rotated or depth-layered,
+inspect the DOM (`--dump-dom`, check the state classes and the `src` attributes) and treat the
+image as decoration. Likewise, give `--virtual-time-budget` enough room for animations to settle
+before judging a layout. *Why:* on 2026-11-07 three rounds of captures showed tarot cards face
+down while the DOM showed 17 of them flipped with the right images, and a "horizontal overflow"
+bug was reported and nearly "fixed" when it was only a caption measured mid-transition. The user
+confirmed both in seconds on a real browser. When the verdict depends on 3D or on an animation's
+end state, ask the human with a real browser instead of burning a round on captures.
+
 ## Testing on devices
 
 **Hands-on checks before test suites.** "Install the app and check it works" means: install it,
