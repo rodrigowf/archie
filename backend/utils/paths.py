@@ -53,8 +53,11 @@ def get_memory_link_targets() -> tuple[Path, ...]:
     context/memory/archie is a symlink to docs/, so the documentation is part of the
     memory wiki (search, browse, the tree view, /memory/ URLs) while it stays in the
     public repo. Readers of the memory tree follow symlinks into these and nowhere else.
+    ``ARCHIE_MEMORY_LINK_TARGETS`` (absolute paths, ``os.pathsep``-separated) adds more, e.g. a
+    project's own docs linked in as context/memory/<name>.
     """
-    return (get_docs_dir(),)
+    extra = os.environ.get("ARCHIE_MEMORY_LINK_TARGETS", "")
+    return (get_docs_dir(), *(Path(p) for p in extra.split(os.pathsep) if p))
 
 
 def is_within_memory(path: Path, root: Path | None = None) -> bool:
