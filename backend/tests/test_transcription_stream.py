@@ -233,6 +233,162 @@ def test_an_oversized_chunk_is_refused(app, made, monkeypatch):
     assert any(f.get("error") == "chunk_too_large" for f in frames)
 
 
+# ------------------------------------------------------- speaker attribution
+
+
+def test_tagged_chunks_name_who_was_talking(app, made, monkeypatch):
+    """A call recorded with desktop audio: each turn arrives under its own heading."""
+    _config(monkeypatch)
+    made(on_feed=[Committed(" So what did you make of it?"), Committed(" Honestly, I loved it.")])
+    with TestClient(app, client=LOCAL) as client:
+        with client.websocket_connect("/api/transcribe/stream") as ws:
+            ws.send_json({"type": "start"})
+            ws.receive_json()
+            ws.send_json({"type": "audio", "audio": PCM, "source": "me"})
+            ws.send_json({"type": "audio", "audio": PCM, "source": "them"})
+            ws.send_json({"type": "stop"})
+            frames, live = _drain(ws)
+
+    assert frames[-1]["text"] == "Me: So what did you make of it?\n\nThem: Honestly, I loved it."
+    # The page assembles the same thing from the deltas: the headings travel in `append`.
+    assert live == frames[-1]["text"]
+
+
+def test_untagged_audio_is_never_labelled(app, made, monkeypatch):
+    """Dictation and a plain microphone note must read exactly as they did before."""
+    _config(monkeypatch)
+    made(on_feed=[Committed(" Note to self"), Committed(" buy milk.")])
+    with TestClient(app, client=LOCAL) as client:
+        with client.websocket_connect("/api/transcribe/stream") as ws:
+            ws.send_json({"type": "start"})
+            ws.receive_json()
+            ws.send_json({"type": "audio", "audio": PCM})
+            ws.send_json({"type": "audio", "audio": PCM, "source": "nobody"})
+            ws.send_json({"type": "stop"})
+            frames, _ = _drain(ws)
+
+    assert frames[-1]["text"] == "Note to self buy milk."
+
+
+def test_a_moment_of_crosstalk_does_not_take_the_floor(app, made, monkeypatch):
+    """Both sides tagged in one window: the speaker only changes on a clear majority."""
+    _config(monkeypatch)
+    made(on_feed=[Committed(" I think we should ship it.")],
+         on_finish=[Committed(" And then see.")])
+    with TestClient(app, client=LOCAL) as client:
+        with client.websocket_connect("/api/transcribe/stream") as ws:
+            ws.send_json({"type": "start"})
+            ws.receive_json()
+            ws.send_json({"type": "audio", "audio": PCM, "source": "them"})
+            ws.send_json({"type": "audio", "audio": PCM, "source": "me"})
+            ws.send_json({"type": "audio", "audio": PCM, "source": "them"})
+            ws.send_json({"type": "stop"})
+            frames, _ = _drain(ws)
+
+    assert frames[-1]["text"] == "Them: I think we should ship it. And then see."
+
+
+def test_silence_leaves_the_speaker_where_it_was(app, made, monkeypatch):
+    """A pause tags nothing; the sentence after it still belongs to whoever was talking."""
+    _config(monkeypatch)
+    made(on_feed=[Committed(" Give me a second.")], on_finish=[Committed(" Right, where were we?")])
+    with TestClient(app, client=LOCAL) as client:
+        with client.websocket_connect("/api/transcribe/stream") as ws:
+            ws.send_json({"type": "start"})
+            ws.receive_json()
+            ws.send_json({"type": "audio", "audio": PCM, "source": "them"})
+            ws.send_json({"type": "audio", "audio": PCM})  # silence: no tag at all
+            ws.send_json({"type": "stop"})
+            frames, _ = _drain(ws)
+
+    assert frames[-1]["text"] == "Them: Give me a second. Right, where were we?"
+
+
+def test_a_malformed_source_tag_cannot_kill_the_recording(app, made, monkeypatch):
+    """`source` is client JSON, so it can be any shape at all.
+
+    A list or an object has to be rejected on *type* before it is looked up: ``x in
+    SPEAKER_LABELS`` raises TypeError on an unhashable value, and an exception raised here
+    escapes the pump and takes the recording — and an unfinalized note — down with it. The rest
+    of this loop is written so that an unknown message never kills a recording that is going
+    fine; a malformed tag on an otherwise perfectly good chunk must be no different.
+    """
+    _config(monkeypatch)
+    made(on_feed=[Committed(" The first half"), Committed(" and the second.")])
+    with TestClient(app, client=LOCAL) as client:
+        with client.websocket_connect("/api/transcribe/stream") as ws:
+            ws.send_json({"type": "start"})
+            ws.receive_json()
+            ws.send_json({"type": "audio", "audio": PCM, "source": ["me"]})      # unhashable
+            ws.send_json({"type": "audio", "audio": PCM, "source": {"who": 1}})  # unhashable
+            ws.send_json({"type": "stop"})
+            frames, live = _drain(ws)
+
+    # The audio still counted as audio, and nothing was labelled from a tag that made no sense.
+    assert frames[-1]["type"] == "final"
+    assert frames[-1]["text"] == "The first half and the second."
+    assert live == frames[-1]["text"]
+
+
+def test_a_speaker_is_named_once_not_in_front_of_every_sentence(app, made, monkeypatch):
+    """A heading marks a *change* of speaker. One person talking is one heading, not four."""
+    _config(monkeypatch)
+    made(on_feed=[Committed(" One."), Committed(" Two."), Committed(" Three.")],
+         on_finish=[Committed(" Four.")])
+    with TestClient(app, client=LOCAL) as client:
+        with client.websocket_connect("/api/transcribe/stream") as ws:
+            ws.send_json({"type": "start"})
+            ws.receive_json()
+            for _ in range(3):
+                ws.send_json({"type": "audio", "audio": PCM, "source": "them"})
+            ws.send_json({"type": "stop"})
+            frames, live = _drain(ws)
+
+    assert frames[-1]["text"] == "Them: One. Two. Three. Four."
+    assert frames[-1]["text"].count("Them:") == 1
+    assert live == frames[-1]["text"]
+
+
+def test_the_floor_goes_back_and_forth_across_a_whole_conversation(app, made, monkeypatch):
+    """Four turns, each several chunks long — the shape a real call actually has.
+
+    The one-chunk-per-commit tests above cannot tell a working majority vote from a rule that
+    simply follows the last tag it saw. Here every turn is carried by a clear majority with the
+    other side's backchannel mixed into it, which is the case the ratio guard exists for.
+    """
+    _config(monkeypatch)
+    turns = [
+        ("me", [" Morning — can you hear me?"]),
+        ("them", [" Loud and clear."]),
+        ("me", [" Great, let's start."]),
+        ("them", [" Go ahead."]),
+    ]
+    made(on_feed=[Committed(t) for _, texts in turns for t in texts])
+    with TestClient(app, client=LOCAL) as client:
+        with client.websocket_connect("/api/transcribe/stream") as ws:
+            ws.send_json({"type": "start"})
+            ws.receive_json()
+            for who, texts in turns:
+                other = "them" if who == "me" else "me"
+                # Two chunks of the speaker, then one of the other side nodding along: a 2:1
+                # majority, under the 1.5 ratio only for the side that is not talking.
+                ws.send_json({"type": "audio", "audio": PCM, "source": who})
+                ws.send_json({"type": "audio", "audio": PCM, "source": other})
+                ws.send_json({"type": "audio", "audio": PCM, "source": who})
+                for _ in texts[1:]:
+                    ws.send_json({"type": "audio", "audio": PCM, "source": who})
+            ws.send_json({"type": "stop"})
+            frames, live = _drain(ws)
+
+    assert frames[-1]["text"] == (
+        "Me: Morning — can you hear me?\n\n"
+        "Them: Loud and clear.\n\n"
+        "Me: Great, let's start.\n\n"
+        "Them: Go ahead."
+    )
+    assert live == frames[-1]["text"]
+
+
 # ---------------------------------------------------------------- settings
 
 

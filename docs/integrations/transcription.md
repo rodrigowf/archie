@@ -10,7 +10,8 @@ Two features sit on it today:
   disabled Send. Speaking streams punctuated text into the field; Stop leaves it there to edit,
   Send stops and sends in one press. Design board: `context/public/composer-dictation/`.
 - **Voice notes** — the `/voice-notes/` canvas: record for as long as you like, watch the
-  transcript appear, and keep every note on disk with its audio.
+  transcript appear, and keep every note on disk with its audio. **Also capture desktop audio**
+  mixes in what the machine is playing, so a video call is recorded from both sides.
 
 Both talk to the same socket, so a third consumer (Android, the TV) needs no new backend work.
 
@@ -101,7 +102,7 @@ Each of these costs an afternoon if you learn it the hard way:
 
 ```
 → {"type":"start","provider":?,"model":?,"language":?,"sample_rate":?,"save":{"title":?}?}
-→ {"type":"audio","audio":"<base64 pcm16 mono>"}      ~100 ms chunks
+→ {"type":"audio","audio":"<base64 pcm16 mono>","source":"me"|"them"?}   ~100 ms chunks
 → {"type":"stop"} | {"type":"cancel"}
 ← {"type":"ready","provider":…,"model":…,"streaming":…,"sample_rate":…,"note_id":…}
 ← {"type":"text","append":"newly final","partial":"volatile tail"}
@@ -118,6 +119,65 @@ per note, 90 s idle, 1 MB per chunk.
 
 **Every exit except an explicit cancel flushes.** A stop, a dropped tab, the idle timeout and the
 duration cap all keep what was said — a dropped socket must never cost the sentence you just spoke.
+
+## Capturing a call: desktop audio
+
+The voice-notes canvas can add the machine's own output to the microphone — the far side of a
+video call — behind the **Also capture desktop audio** checkbox. It is `getDisplayMedia()`, mixed
+with the mic in a mono `GainNode` before the worklet, so the socket, the note and the saved MP3
+stay exactly one mono stream.
+
+Three things about it are not obvious:
+
+1. **The share picker must open from the click.** `getDisplayMedia()` needs a transient user
+   gesture, and the gesture is gone by the time the socket answers `ready`. So with the box
+   ticked, the desktop is asked for *first* and the recording starts only once a stream comes
+   back — not inside `openMic()` where the mic is opened.
+2. **`video: true` is required to be offered audio at all**, and the video track has to stay live:
+   Chrome ends the audio capture with it. The track is simply never rendered.
+3. **On Linux only a browser *tab* can be shared with its sound.** Measured on Chrome 154 /
+   X11 / GNOME: a tab share returns an audio track labelled `Tab audio`, and a window or
+   whole-screen share returns none — system-audio capture inside a screen share is a
+   Windows/ChromeOS capability. This is a platform limit, not a bug, and it is the common case
+   rather than the exceptional one: most of the things a user naturally picks carry no sound.
+
+   So a share with no audio track **asks** rather than aborting: *record the microphone only, or
+   go back and share again?* Both answers leave the page usable, and Record always ends in
+   either a note or a decision. What it must never do is record the mic alone *silently* — a
+   note that looks complete and is missing half the call is worse than an error — which is why
+   it is a question and not a fallback.
+
+   The same question is offered when `getDisplayMedia()` fails outright. A page that is not
+   allowed to capture at all rejects with `NotAllowedError`, exactly as a user who dismissed the
+   picker does, so the two are told apart by the message Chrome attaches (`…policy…`) before
+   deciding what to say.
+
+The mixer is explicitly `channelCount: 1` / `channelCountMode: 'explicit'`, because a desktop
+share is stereo and the worklet reads only channel 0 — without the downmix, anything panned right
+would go missing. The microphone keeps `echoCancellation`, which is what stops a note recorded on
+speakers from hearing the far side twice.
+
+### Who said it
+
+The two feeds are genuinely separate signals — your microphone is never inside a desktop capture,
+because no call app plays your own voice back to you — so attribution needs no diarisation model
+and no second (paid) transcription stream. The canvas meters each side on its own analyser and
+tags every chunk with whichever was louder: `{"type":"audio","audio":…,"source":"me"|"them"}`.
+
+The route (`_Speakers`) turns those tags into `Me:` / `Them:` headings. The one subtlety is
+timing: **text arrives later than the audio that produced it**, so a committed segment is credited
+to whoever dominated the audio received *since the previous commit* — the stretch those words were
+spoken in — rather than to whoever is loudest at the moment it lands. Two guards keep the
+transcript from flapping:
+
+- **silence votes for nobody** (below an RMS floor the chunk goes out untagged), so a pause leaves
+  the floor where it was;
+- the label only changes hands on a **clear majority** (`SPEAKER_SWITCH_RATIO`), so a laugh or a
+  keyboard during the other person's sentence cannot steal it.
+
+It is a heuristic, and it says so: during real crosstalk the label follows the louder side and can
+land on the wrong one. Untagged audio — dictation, a note recorded from the microphone alone —
+never enters any of this and is written exactly as it was before.
 
 ## Voice notes on disk
 

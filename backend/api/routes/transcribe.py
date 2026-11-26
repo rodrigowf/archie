@@ -237,6 +237,52 @@ async def list_providers() -> dict[str, Any]:
 # WS /api/transcribe/stream — live dictation
 # ===========================================================================
 
+#: Which side a tagged audio chunk came from, and how the transcript names it.
+SPEAKER_LABELS = {"me": "Me", "them": "Them"}
+
+#: How far ahead one side has to be before the label changes hands. Under it the current
+#: speaker keeps the floor, so a cough or a keyboard cannot take a sentence off them.
+SPEAKER_SWITCH_RATIO = 1.5
+
+
+class _Speakers:
+    """Who is talking, from the ``source`` tag the client puts on each audio chunk.
+
+    The voice-notes canvas sums the microphone and the shared desktop into one stream — one
+    socket, one MP3, one transcript — but tags every chunk with whichever side was louder.
+    Text arrives later than the audio that produced it, so a committed segment is credited to
+    whoever dominated the audio received *since the previous commit*: the stretch those words
+    were actually spoken in, rather than whoever happens to be loud at the moment they land.
+
+    Untagged audio never activates any of this. Dictation, and a note recorded from the
+    microphone alone, keep a transcript with no labels in it at all.
+    """
+
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+        self.current: str | None = None
+
+    def heard(self, source: object) -> None:
+        # `source` is whatever JSON the client sent. It has to be checked for *type* before it
+        # is looked up: `["me"] in SPEAKER_LABELS` raises TypeError on an unhashable value, and
+        # an exception here escapes _pump and takes the whole recording down with it — which is
+        # exactly what the rest of this loop is written to avoid.
+        if isinstance(source, str) and source in SPEAKER_LABELS:
+            self.counts[source] = self.counts.get(source, 0) + 1
+
+    def for_commit(self) -> str | None:
+        """Whose words these are — or None while nothing has ever been tagged."""
+        ranked = sorted(self.counts.items(), key=lambda kv: kv[1], reverse=True)
+        self.counts = {}
+        if not ranked:
+            return self.current  # silence votes for nobody: the floor does not change
+        winner, votes = ranked[0]
+        runner_up = ranked[1][1] if len(ranked) > 1 else 0
+        if self.current is None or votes >= runner_up * SPEAKER_SWITCH_RATIO:
+            self.current = winner
+        return self.current
+
+
 class _Session:
     """One live transcription, and the transcript it has accumulated.
 
@@ -248,6 +294,15 @@ class _Session:
     def __init__(self) -> None:
         self.committed = ""
         self.partial = ""
+        self.speakers = _Speakers()
+        self.speaker: str | None = None  # the label the transcript is currently under
+
+    def open_segment(self, speaker: str | None) -> str:
+        """The heading for the next committed text, or "" when the floor has not changed."""
+        if speaker is None or speaker == self.speaker:
+            return ""
+        self.speaker = speaker
+        return ("\n\n" if self.committed.strip() else "") + SPEAKER_LABELS[speaker] + ": "
 
     @property
     def text(self) -> str:
@@ -354,9 +409,13 @@ async def _pump(ws, transcriber, session, writer, limit_s, spec, language) -> No
         """Provider events → client frames (and the note's transcript)."""
         async for event in transcriber.events():
             if isinstance(event, Committed):
-                session.committed += event.text
+                # A heading only ever appears when the floor changes hands, and the text
+                # under it starts at a word: OpenAI's deltas carry a leading space.
+                heading = session.open_segment(session.speakers.for_commit())
+                text = (heading + event.text.lstrip()) if heading else event.text
+                session.committed += text
                 session.partial = ""
-                await _send(ws, {"type": "text", "append": event.text, "partial": ""})
+                await _send(ws, {"type": "text", "append": text, "partial": ""})
                 if writer is not None:
                     writer.set_text(session.text)
             elif isinstance(event, Partial):
@@ -424,6 +483,7 @@ async def _pump(ws, transcriber, session, writer, limit_s, spec, language) -> No
                 if len(pcm) > MAX_CHUNK_BYTES:
                     await _send(ws, {"type": "error", "error": "chunk_too_large"})
                     break
+                session.speakers.heard(message.get("source"))
                 await transcriber.feed(pcm)
                 if writer is not None:
                     writer.write_audio(pcm)
