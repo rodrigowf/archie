@@ -324,10 +324,17 @@ class OpenAIVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
     })
 
     # Backstop for the same wedge: if the gate has been active this long with
-    # no terminal/interrupt event clearing it, force-clear it. A real response
-    # completes (or is interrupted) in well under this; anything longer is a
-    # lost terminal event, not a genuinely in-flight response.
+    # no terminal/interrupt event clearing it AND no progress on the response,
+    # force-clear it. The clock is refreshed by every ``response.*`` progress
+    # event (see ``on_inbound_event``), so this is 15s of *silence* rather
+    # than a cap on how long a reply may take — without that refresh the
+    # watchdog shipped a parked ``response.create`` into the middle of a
+    # healthy long reply and the model answered twice over itself.
     _RESPONSE_ACTIVE_STALE_SECONDS = 15.0
+
+    # Progress on the in-flight response: any upstream ``response.*`` event
+    # that isn't terminal proves it is still alive.
+    _RESPONSE_PROGRESS_PREFIX = "response."
 
     def _set_response_active(self, active: bool) -> None:
         """Single writer for the gate flag so the staleness clock stays honest."""
@@ -372,6 +379,10 @@ class OpenAIVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
             # is not parked forever.
             if self._response_active:
                 self._set_response_active(False)
+        elif self._response_active and evt_type.startswith(self._RESPONSE_PROGRESS_PREFIX):
+            # Still streaming: restart the staleness clock so the watchdog
+            # can't mistake a long-but-healthy reply for a lost terminal event.
+            self._response_active_since = time.monotonic()
 
     def gate_cleared(self) -> bool:
         """True once no response is in flight, so a deferred frame can ship.
@@ -402,6 +413,11 @@ class OpenAIVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
         barge-in mid-dispatch) still gets force-cleared by the watchdog.
         """
         self._set_response_active(True)
+
+    @property
+    def response_in_flight(self) -> bool:
+        """Side-effect-free read of the active-response window."""
+        return self._response_active
 
     # --- command formatters ----------------------------------------------
 

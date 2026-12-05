@@ -154,6 +154,15 @@ and Java SDK; there is no `max_segment_duration`). So since 2026-05-20:
   `input_audio_buffer.commit` + `response.create`, and emits a synthetic
   `input_audio_buffer.speech_stopped` to the clients so their UI changes state
   as it would with server VAD.
+- **Barge-in** (since 2026-12-04): on `speech_started` over a live reply the
+  relay sends `manual_vad_start_frames()` = `response.cancel` and mutes the
+  reply's remaining audio. With `turn_detection: null` DashScope's own
+  `interrupt_response` never fires, so before this the model finished its
+  whole answer and the user's turn waited behind the gate — see
+  [architecture.md](architecture.md#barge-in-under-manual-vad) for the full
+  sequence. The frames are returned **only after `response.created`**, and the
+  relay drops any further `response.cancel` for the same reply: a cancel with
+  nothing to cancel closes the socket (see the gate section below).
 - **Safety commit after 50 s** of continuous speech
   (`manual_vad_safety_commit_s`). DashScope's manual mode documents a 60 s cap
   on audio before a commit is required. The relay sends **only**
@@ -219,9 +228,17 @@ WebSocket's 120-minute limit and on DashScope's transient errors.
 Qwen rejects a concurrent `response.create` ("Conversation already has an
 active response") and in practice **closes the WS**. The provider gates it
 like OpenAI does: active on `response.created`; cleared on `response.done` /
-`.cancelled` / `.failed` and on barge-in (`speech_started`,
-`output_audio_buffer.cleared`); an optimistic `mark_response_create_sent()`;
-and a force-clear after 15 s. Gated frames wait in the **relay's**
+`.cancelled` / `.failed` and on an upstream barge-in (`speech_started`,
+`output_audio_buffer.cleared` — only reachable with server VAD, since manual
+VAD's `speech_started` is synthetic and the relay's own `response.cancel`
+waits for the terminal event instead); an optimistic
+`mark_response_create_sent()`, called by the **relay** when it ships a
+`response.create` and by the route layer for WebRTC providers; and a
+force-clear after 15 s **of no progress** — every `response.*` event
+refreshes the clock, so a long reply is not mistaken for a lost terminal
+event. A `response.create` the upstream never acks clears on the shorter
+`_RESPONSE_PENDING_STALE_SECONDS = 10` s window. Gated frames wait in the
+**relay's**
 `_deferred_events` queue. A polling watchdog (`_arm_deferred_drain`, every
 2 s, up to 45 s) drains it even when no inbound event comes. All of this was
 ported from OpenAI on 2026-08-01. Before that, Qwen cleared only on
@@ -233,9 +250,12 @@ parks the frame again, its own `_arm_deferred_drain` is a no-op (the current
 task isn't done yet), and the frame would be left with no watchdog. It loops
 until the queue is really empty.
 
-Clients must send `response.cancel` on barge-in only while a response is in
-flight. A cancel with no active response makes DashScope close the socket
-(spec 12 V-9).
+A cancel with no active response makes DashScope close the socket, so clients
+send `response.cancel` on barge-in only while a response is in flight (spec 12
+V-9) — and since 2026-12-04 the relay also drops any `response.cancel` that
+arrives with nothing left to cancel (no `response.created` yet, or one cancel
+already sent for this reply). The relay's own barge-in cancel and a client's
+mirrored one therefore cost at most one frame between them.
 
 ## Reconnect and keepalive
 
@@ -278,6 +298,8 @@ regression in our code.
 | Session dies about 1 s after a frame | WS close **1011** "Parse RealtimeEvent error: Common error!" | one of the validators above; bisect |
 | Model cuts you off at 30–40 s | `speech_stopped → response.created` while audio chunks keep flowing | server VAD force-commit; make sure manual VAD is on |
 | Session ends after ~10.5 min (before the audio budget) | `ERR upstream error ... Too many audios. The maximum allowed is 320.` | the conversation's audio cap; check the `audio budget: deleting` lines and `audio_items=` in the close summary |
+| Interrupting does nothing: it talks on, hears you, reacts only when finished | `manual_vad: speech_started` with **no** `barge-in` line after it, then `defer event type=response.create` | no interruption reached DashScope. Expect `barge-in at t+… : user spoke over the model` and a `response.cancel` in the close summary's `sent=`; if `sent=` has no `response.cancel` at all, the barge-in path is not running (fixed 2026-12-04) |
+| Model answers twice, over itself | `drain deferred event type=response.create (watchdog)` *before* the reply's `response.done` | the staleness watchdog fired mid-reply; progress events must refresh the clock (fixed 2026-12-04) |
 | Tools run but results never reach the model | voice log: many `defer event type=response.create (provider gate active)`, no `drain deferred event` after them | gate wedge; check the watchdog |
 
 - `VOICE_DEBUG_QWEN_BODIES=1` (env on the backend) logs the session keys and a

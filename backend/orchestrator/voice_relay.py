@@ -84,6 +84,23 @@ _PREROLL_S = 1.0
 # Commits shorter than this don't create an upstream item (DashScope
 # rejects an empty buffer), so they're not queued for item tracking.
 _MIN_COMMIT_S = 0.05
+# Backstop for the manual-VAD barge-in mute (see ``_arm_barge_in``).
+# Suppression normally lasts the round trip of a ``response.cancel`` plus
+# whatever audio was already in flight — under a second. Every signal that
+# lifts it can be lost (a barge-in whose follow-up commit is rejected
+# produces neither a terminal event nor a new ``response.created``), and a
+# latched mute would make the agent inaudible for the rest of the session,
+# so it self-heals after this long.
+_BARGE_IN_SUPPRESS_MAX_S = 8.0
+# Upstream events that end a reply, on the OpenAI-Realtime wire shape Qwen
+# shares. Mirrors ``QwenVoiceProvider._RESPONSE_TERMINAL_TYPES``; the relay
+# needs its own copy because it reacts to them (lifting the barge-in mute)
+# rather than just letting the provider advance its gate.
+_RESPONSE_TERMINAL_EVENT_TYPES = frozenset({
+    "response.done",
+    "response.cancelled",
+    "response.failed",
+})
 
 # Increment F (plan §F) — the timeout constants previously declared
 # here are now ``VoiceTimeouts`` fields:
@@ -282,6 +299,27 @@ class VoiceRelay:
         self._manual_vad_speech_started_at: float | None = None
         # Last ``ducked`` flag seen on a mic chunk (session log on change).
         self._mic_ducked = False
+        # --- manual-VAD barge-in (see :meth:`_arm_barge_in`) ---
+        # Set when local VAD reports speech_started while the model is
+        # mid-reply. While armed, a ``response.created`` that lands anyway
+        # (the reply was requested before the barge-in, so there was
+        # nothing to cancel yet) is cancelled on arrival.
+        self._barge_in_armed = False
+        # While True, provider audio is dropped instead of being shipped
+        # to the clients: it belongs to the response the user just talked
+        # over. Lifted by the next ``response.created`` we did NOT barge
+        # in on. Without this the tail already in flight from DashScope
+        # keeps playing after the cancel, which reads as "it didn't stop
+        # talking".
+        self._audio_out_suppressed = False
+        self._audio_out_suppressed_chunks = 0
+        self._audio_out_suppressed_since: float = 0.0
+        # True once a ``response.cancel`` has gone upstream for the reply
+        # currently in flight. The clients mirror their own barge-in
+        # cancel on top of ours (spec 12 V-9) and DashScope answers a
+        # stray second cancel with an error frame, so the first one wins
+        # and the rest are dropped until a new reply exists upstream.
+        self._cancel_sent_for_response = False
         # Increment B observability: timestamp of the last
         # ``voice_vad_state`` heartbeat broadcast. While ``is_speech``
         # is True the relay emits a fresh ``state=listening`` frame
@@ -725,6 +763,22 @@ class VoiceRelay:
                 self._slog(f"WARN handshake gate timeout dropping event type={event.get('type')}")
                 return
 
+        # A ``response.cancel`` with nothing left to cancel is an error
+        # upstream ("no response in progress" on DashScope). Clients mirror
+        # their own barge-in cancel on top of the relay's (spec 12 V-9),
+        # and whichever arrives second has nothing to do — drop it here
+        # rather than spending an upstream error frame on it.
+        if event.get("type") == "response.cancel":
+            created = getattr(self._provider, "response_created_upstream", True)
+            if created is False or self._cancel_sent_for_response:
+                reason = (
+                    "already cancelled" if self._cancel_sent_for_response
+                    else "no response in flight upstream"
+                )
+                self._slog(f"drop response.cancel ({reason})")
+                return
+            self._cancel_sent_for_response = True
+
         if self._provider.should_gate_event(event):
             self._slog(f"defer event type={event.get('type')} (provider gate active)")
             self._deferred_events.append(event)
@@ -749,6 +803,19 @@ class VoiceRelay:
             return
         if event.get("type") == "input_audio_buffer.commit":
             await self._enforce_audio_budget()
+        elif event.get("type") == "response.create":
+            # Close the optimistic window: the upstream's
+            # ``response.created`` is a round trip away, and until it
+            # lands the gate would read as clear — a second
+            # ``response.create`` (a parallel tool result, or our own
+            # manual-VAD turn end) would collide with
+            # "Conversation already has an active response". The
+            # route layer does the same for WebRTC providers in
+            # ``_dispatch_voice_commands``, which returns early for
+            # relayed providers, so this is the relay's half of that
+            # contract. It also makes a barge-in during the window
+            # visible to :meth:`_arm_barge_in`.
+            self._provider.mark_response_create_sent()
 
     async def _deferred_drain_loop(self) -> None:
         """Retry the deferred queue until it empties or the relay closes.
@@ -988,6 +1055,10 @@ class VoiceRelay:
 
     def _reset_audio_tracking(self) -> None:
         """Forget the old upstream conversation's items (called on reconnect)."""
+        # The response the user barged in on died with the old upstream;
+        # carrying the suppression into the new one would mute the first
+        # reply after a reconnect.
+        self._clear_barge_in()
         self._preroll.clear()
         self._preroll_bytes = 0
         self._uncommitted_audio_bytes = 0
@@ -1093,6 +1164,9 @@ class VoiceRelay:
                 # Increment B: broadcast the new typed VAD state so the
                 # UI can render a duration clock + confidence indicator.
                 await self._emit_voice_vad_state("listening")
+                # Barge-in BEFORE the provider's start frames go out, so
+                # no audio from the response being cancelled is relayed.
+                self._arm_barge_in()
                 for frame in self._provider.manual_vad_start_frames():
                     await self.send_event(frame)
             elif event.kind == "speech_stopped":
@@ -1102,6 +1176,10 @@ class VoiceRelay:
                     "type": "input_audio_buffer.speech_stopped",
                 })
                 await self._emit_voice_vad_state("thinking")
+                # The user's turn is over: the response we're about to
+                # ask for is one they want to hear, so stop cancelling
+                # new responses on sight.
+                self._barge_in_armed = False
                 for frame in self._provider.manual_vad_stop_frames():
                     await self.send_event(frame)
 
@@ -1141,6 +1219,135 @@ class VoiceRelay:
                 self._manual_vad_speech_started_at = time.monotonic()
                 for frame in safety_frames:
                     await self.send_event(frame)
+
+    # --- manual-VAD barge-in ----------------------------------------------
+
+    def _arm_barge_in(self) -> None:
+        """Note that the user started speaking over the model's reply.
+
+        Only arms when a reply is actually in flight (or has been asked
+        for) — speech that starts in a silence is an ordinary turn, not a
+        barge-in, and must not suppress the reply it is about to provoke.
+
+        Arming does two things:
+
+        1. Drops provider audio until a reply the user hasn't interrupted
+           starts (``_audio_out_suppressed``). The cancel takes a round
+           trip and DashScope has already queued audio chunks our way; if
+           we relayed them the model would audibly keep talking for a
+           second or two after the user cut in — and the clients' own
+           one-shot playback flush (on the ``speech_started`` we just
+           broadcast) would be immediately refilled.
+        2. Keeps the barge-in pending (``_barge_in_armed``) so that a
+           ``response.created`` landing *after* the interruption — the
+           reply was requested before the user spoke, so there was
+           nothing cancellable yet — is cancelled the moment it exists.
+
+        The provider supplies the wire frames
+        (:meth:`BaseVoiceProvider.manual_vad_start_frames`); this method
+        only owns the relay-side bookkeeping.
+        """
+        # ``is True``, not truthiness: MagicMock providers in tests must
+        # read as "no response in flight", not as a truthy mock attribute
+        # (same guard as ``gate_silence_upstream`` / ``_audio_budget_s``).
+        if getattr(self._provider, "response_in_flight", False) is not True:
+            return
+        self._barge_in_armed = True
+        self._suppress_audio_out()
+        created = getattr(self._provider, "response_created_upstream", False)
+        self._slog(
+            f"barge-in at t+{self._now_rel():.2f}s: user spoke over the model"
+            f" ({'cancelling now' if created else 'reply not acked yet, cancel on response.created'})"
+        )
+
+    async def _cancel_barged_response(self) -> None:
+        """Cancel a reply that was created after the user had already cut in."""
+        frames = self._provider.manual_vad_start_frames()
+        if not frames:
+            return
+        self._suppress_audio_out()
+        self._slog(
+            f"barge-in: cancelling response created at t+{self._now_rel():.2f}s"
+            " (user is still speaking)"
+        )
+        for frame in frames:
+            await self.send_event(frame)
+
+    def _suppress_audio_out(self) -> None:
+        """Start dropping provider audio (idempotent; starts the backstop clock)."""
+        if self._audio_out_suppressed:
+            return
+        self._audio_out_suppressed = True
+        self._audio_out_suppressed_chunks = 0
+        self._audio_out_suppressed_since = time.monotonic()
+
+    async def _ship_audio_out(self, audio_b64: str) -> bool:
+        """Relay one provider audio chunk to the clients, unless barged in.
+
+        Returns True when the chunk was shipped. A suppressed chunk belongs
+        to the reply the user talked over: it is counted and dropped, never
+        forwarded, so the model goes quiet the moment they cut in instead
+        of playing out whatever DashScope had already queued our way.
+        """
+        if self._audio_out_suppressed:
+            if self._suppression_is_stale():
+                # Self-heal rather than mute the session: suppression is
+                # meant to swallow the ~1s tail of a cancelled reply, and
+                # the signals that lift it (a terminal event, the next
+                # ``response.created``) can all be lost — a rejected
+                # commit after a barge-in produces neither. Shipping late
+                # audio is a far smaller fault than going deaf.
+                self._slog(
+                    f"WARN barge-in suppression stale >{_BARGE_IN_SUPPRESS_MAX_S:.0f}s"
+                    f" after {self._audio_out_suppressed_chunks} chunks; resuming audio out"
+                )
+                self._clear_barge_in()
+            else:
+                self._audio_out_suppressed_chunks += 1
+                return False
+        await self._on_audio_out(audio_b64)
+        self._audio_out_chunks += 1
+        self._audio_out_bytes += (len(audio_b64) * 3) // 4
+        if self._first_audio_out_at is None:
+            self._first_audio_out_at = self._now_rel()
+            self._slog(f"first audio_out at t+{self._first_audio_out_at:.2f}s")
+            logger.info(
+                "voice_relay first audio_out session_id=%s in %.2fs",
+                self._session_id, self._first_audio_out_at,
+            )
+        elif self._audio_out_chunks % _AUDIO_LOG_SAMPLE_EVERY == 0:
+            self._slog(
+                f"audio_out chunks={self._audio_out_chunks}"
+                f" bytes={self._audio_out_bytes}"
+            )
+        return True
+
+    def _suppression_is_stale(self) -> bool:
+        """True when audio has been muted longer than any cancel tail lasts."""
+        if not self._audio_out_suppressed:
+            return False
+        return (
+            time.monotonic() - self._audio_out_suppressed_since
+            >= _BARGE_IN_SUPPRESS_MAX_S
+        )
+
+    def _unsuppress_audio_out(self) -> None:
+        """Let provider audio reach the clients again (idempotent)."""
+        if not self._audio_out_suppressed:
+            return
+        self._slog(
+            "barge-in: resuming audio out"
+            f" (muted {self._audio_out_suppressed_chunks} chunks of the cancelled reply)"
+        )
+        self._audio_out_suppressed = False
+        self._audio_out_suppressed_chunks = 0
+        self._audio_out_suppressed_since = 0.0
+
+    def _clear_barge_in(self) -> None:
+        """Forget the barge-in entirely: unmute and stop cancelling replies."""
+        self._unsuppress_audio_out()
+        self._barge_in_armed = False
+        self._cancel_sent_for_response = False
 
     async def _emit_voice_vad_state(self, state: str) -> None:
         """Increment B: broadcast typed VAD state to the frontend.
@@ -1347,21 +1554,7 @@ class VoiceRelay:
                 # ``extract_audio_out`` knows the right field path.
                 audio_b64 = self._provider.extract_audio_out(event)
                 if audio_b64:
-                    await self._on_audio_out(audio_b64)
-                    self._audio_out_chunks += 1
-                    self._audio_out_bytes += (len(audio_b64) * 3) // 4
-                    if self._first_audio_out_at is None:
-                        self._first_audio_out_at = self._now_rel()
-                        self._slog(f"first audio_out at t+{self._first_audio_out_at:.2f}s")
-                        logger.info(
-                            "voice_relay first audio_out session_id=%s in %.2fs",
-                            self._session_id, self._first_audio_out_at,
-                        )
-                    elif self._audio_out_chunks % _AUDIO_LOG_SAMPLE_EVERY == 0:
-                        self._slog(
-                            f"audio_out chunks={self._audio_out_chunks}"
-                            f" bytes={self._audio_out_bytes}"
-                        )
+                    await self._ship_audio_out(audio_b64)
                     # Don't broadcast the audio event itself to the
                     # frontend — only the canonical audio_out payload.
                     # But still inject for any provider-internal state.
@@ -1409,6 +1602,30 @@ class VoiceRelay:
 
                 # Let the provider update any internal gating state.
                 self._provider.on_inbound_event(event)
+
+                # A reply just started. If the user had already barged in
+                # before it existed, cancel it now (it could not be
+                # cancelled at speech_started — there was nothing upstream
+                # to cancel yet) and keep its audio suppressed. Otherwise
+                # this is a reply nobody interrupted, so audio may flow.
+                if evt_type == "response.created":
+                    # A new reply exists, so a cancel is legal again.
+                    self._cancel_sent_for_response = False
+                    if self._barge_in_armed:
+                        await self._cancel_barged_response()
+                    else:
+                        self._clear_barge_in()
+                elif evt_type in _RESPONSE_TERMINAL_EVENT_TYPES:
+                    # The reply the user barged in on is finished: every
+                    # audio chunk it will ever produce has already been
+                    # dropped, so stop muting. ``_barge_in_armed`` is
+                    # deliberately left alone — the user may still be
+                    # mid-sentence, and a reply created while they are
+                    # must still be cancelled (and re-muted). Only
+                    # ``speech_stopped`` disarms.
+                    self._unsuppress_audio_out()
+                    self._cancel_sent_for_response = False
+
                 # If the gate just cleared, replay the most-recent
                 # deferred event (older ones are stale — keep the queue
                 # tail-only, matching the legacy Qwen "discard duplicate

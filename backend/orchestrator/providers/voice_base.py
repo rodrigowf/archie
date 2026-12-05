@@ -442,6 +442,33 @@ class BaseVoiceProvider(ABC):
         on the active-response window.
         """
 
+    @property
+    def response_in_flight(self) -> bool:
+        """True while a response has been requested or started upstream.
+
+        A plain read of the provider's active-response window with **no**
+        staleness side effects, so callers that only want to ask "is the
+        model mid-reply right now?" (the relay's barge-in path) don't
+        force-clear the gate or log a watchdog warning the way
+        :meth:`gate_cleared` does.
+
+        Default: ``False`` for providers with no active-response window.
+        """
+        return False
+
+    @property
+    def response_created_upstream(self) -> bool:
+        """True once the upstream has actually acked a response (not just asked for).
+
+        Distinguishes "we sent ``response.create`` and are waiting for the
+        ack" from "the response exists upstream". Providers that reject a
+        cancel for a not-yet-created response (DashScope errors with "no
+        response in progress") read this before emitting barge-in frames.
+
+        Default: mirrors :attr:`response_in_flight`.
+        """
+        return self.response_in_flight
+
     def should_close_after_event(self, event: dict[str, Any]) -> bool:
         """Decide whether the relay should proactively close the upstream WS.
 

@@ -95,7 +95,7 @@ relay.
 | commands | `format_tool_result(call_id, output)` (submit + ask for a reply), `format_text_input(text)` (silent injection, no reply) |
 | relay hooks (WS) | `format_audio_in`, `extract_audio_out`, `audio_in_sample_rate`, `handshake_direction` (`server_first` / `client_first`), `open_upstream` |
 | resilience | `is_recoverable_error` (**the** reconnect gate; Gemini's version also mutates the handle once), `classify_close_reason` (read-only, advisory; must agree on `recoverable`, pinned by a parity test), `accepts_upstream_event`, `should_close_after_event`, `build_keepalive_chunk`, `graceful_shutdown_frames` |
-| response gate | `should_gate_event`, `on_inbound_event`, `gate_cleared`, `mark_response_create_sent` |
+| response gate | `should_gate_event`, `on_inbound_event`, `gate_cleared`, `mark_response_create_sent`, `response_in_flight` / `response_created_upstream` (side-effect-free reads for the barge-in path) |
 | manual VAD | `manual_vad_start_frames`, `manual_vad_stop_frames`, `manual_vad_safety_commit_frames`, `supports_manual_vad` (true iff stop frames are non-empty) |
 
 `ToolCallAccumulator` (a mixin in the same file) tracks `call_id → name/args`
@@ -278,6 +278,59 @@ after 3 s, so a stuck state is visible. The safety commit after
 server VAD. **Don't add a hard cap on how long `speech_started` may last**:
 the 2026-06-09 decision was to *show* the state (the heartbeat, the "Listening
 Ns" indicator), not to force transitions.
+
+#### Barge-in under manual VAD
+
+Manual VAD disables the provider's own turn detection, and with it the
+provider's own interruption handling — **nothing upstream knows the user
+started talking unless the relay says so.** Qwen was shipped without that
+piece until 2026-12-04: a `speech_started` over a live reply sent no frame at
+all, so DashScope generated the whole answer, the relay kept relaying its
+audio, and the user's committed turn parked behind the active-response gate
+until `response.done`. It read as "it won't stop talking, it hears me, and it
+only reacts when it's done" — visible in the session log as `defer event
+type=response.create` right after a `manual_vad: speech_started`.
+
+The interruption is owned by the relay, so every client (web, both Android
+apps, TV) gets it without client changes:
+
+- **The frames are the provider's.** `manual_vad_start_frames()` returns
+  `response.cancel` for Qwen (DashScope's documented interrupt) and
+  `activityStart` for Gemini, whose own `activityStart` interrupts. Qwen
+  returns it **only once `response.created` has landed** — DashScope errors
+  on a cancel with no response in progress.
+- **`_arm_barge_in()`** (relay) fires only when `provider.response_in_flight`:
+  speech starting in a silence is an ordinary turn, not a barge-in.
+- **Audio out is muted** (`_audio_out_suppressed`) until a reply the user did
+  not interrupt begins. The cancel costs a round trip and the provider has
+  already queued chunks our way; without the mute the agent audibly talks on
+  for a second or two and the clients' one-shot playback flush is refilled.
+  The mute lifts on the reply's terminal event, self-heals after
+  `_BARGE_IN_SUPPRESS_MAX_S = 8` s, and resets on reconnect — a latched mute
+  would make the agent inaudible for the rest of the session.
+- **A reply created *after* the interruption is cancelled on arrival**
+  (`_barge_in_armed`). The user usually cuts in during the round trip between
+  our `response.create` and the provider's `response.created`, when there is
+  nothing cancellable yet; that was 2 of the 3 occurrences in the log that
+  motivated the fix. `speech_stopped` disarms — the reply it is about to ask
+  for is one the user wants.
+- **One cancel per reply** (`_cancel_sent_for_response`): clients mirror their
+  own barge-in cancel (spec 12 V-9) and a stray second one earns an upstream
+  error frame, so whichever arrives first wins.
+- **The relay flips the gate on its own `response.create`**
+  (`mark_response_create_sent`), which both closes the collision window the
+  route layer closes for WebRTC providers and makes a barge-in during that
+  window visible.
+
+The active-response staleness watchdog is **refreshed by every `response.*`
+progress event** on both Qwen and OpenAI, so it measures 15 s of *silence*,
+not reply length. Before that, a healthy 28 s reply tripped it at 15 s, the
+parked `response.create` shipped mid-reply and the model answered twice over
+itself (session `b140c349`, t+3832). An unacked `response.create` uses the
+shorter `_RESPONSE_PENDING_STALE_SECONDS = 10` s window so a create the
+upstream dropped can't hold the next turn for the full 15 s.
+
+Tests: `backend/tests/test_qwen_barge_in.py`.
 
 ### Timeouts (`voice_timeouts.py`)
 

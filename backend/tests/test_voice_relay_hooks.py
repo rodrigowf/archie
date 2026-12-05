@@ -124,6 +124,20 @@ class _HookProvider:
     def gate_cleared(self):
         return not self._response_active
 
+    def mark_response_create_sent(self):
+        # The relay flips the gate at dispatch time for relayed providers
+        # (the route layer does it for WebRTC ones), so the double has to
+        # accept the call like any BaseVoiceProvider subclass.
+        self._response_active = True
+
+    @property
+    def response_in_flight(self):
+        return self._response_active
+
+    @property
+    def response_created_upstream(self):
+        return self._response_active
+
     def should_close_after_event(self, event):
         # The relay drain loop consults this on every inbound frame (Gemini's
         # goAway is the motivating case). Default no-op like the base class —

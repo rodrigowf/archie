@@ -177,6 +177,12 @@ class QwenVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
         # watchdog in ``gate_cleared`` / ``should_gate_event``. See
         # ``_RESPONSE_ACTIVE_STALE_SECONDS``.
         self._response_active_since: float = 0.0
+        # True only once the upstream acked the response with
+        # ``response.created``. ``_response_active`` also covers the
+        # optimistic window after we sent ``response.create``, during
+        # which a ``response.cancel`` would be rejected ("no response in
+        # progress") — so the barge-in path reads this flag instead.
+        self._response_created = False
 
     # --- identity ---------------------------------------------------------
 
@@ -745,6 +751,36 @@ class QwenVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
 
     # --- manual-VAD upstream frames --------------------------------------
 
+    def manual_vad_start_frames(self) -> list[dict[str, Any]]:
+        """Barge-in: cancel the reply the user just started talking over.
+
+        With manual VAD — the default — ``session.update`` sends
+        ``turn_detection: None``, so DashScope's own
+        ``interrupt_response`` never fires: nothing upstream knows the
+        user started speaking, the model generates its whole reply, and
+        the user's committed turn then waits behind it (the
+        ``response.create`` is gated until ``response.done``). That is
+        the "it keeps talking, hears me, and only reacts when it's
+        finished" pathology reported 2026-12-04 and visible in
+        ``logs/voice/*.log`` as ``defer event type=response.create``
+        right after a ``manual_vad: speech_started``.
+
+        ``response.cancel`` is DashScope's documented interrupt: it stops
+        the current response immediately and switches back to the input
+        state. It *errors* when no response is in progress, so gate on
+        ``_response_created`` rather than ``_response_active`` — in the
+        optimistic window (``response.create`` sent, no ack yet) the
+        relay re-asks for these frames when ``response.created`` lands.
+
+        We deliberately do NOT clear the gate here: the cancelled
+        response still owes us a terminal event, and holding the gate
+        until it arrives keeps the user's own ``response.create`` from
+        racing the teardown.
+        """
+        if not self._response_created:
+            return []
+        return [{"type": "response.cancel"}]
+
     def manual_vad_stop_frames(self) -> list[dict[str, Any]]:
         """End-of-turn: commit the buffered mic audio and ask for a reply.
 
@@ -817,32 +853,57 @@ class QwenVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
         "response.failed",
     })
 
-    # ``DEFAULT_VAD`` sets ``interrupt_response: True``, so a barge-in tears
-    # the in-flight response down server-side exactly as it does on OpenAI.
-    # The terminal event that *should* follow is the fragile one, so treat
-    # the interruption itself as gate-clearing.
+    # Upstream signals that the in-flight response is being torn down, so
+    # the terminal event may never arrive. With *server* VAD
+    # (``QWEN_MANUAL_VAD=0``, ``DEFAULT_VAD``) DashScope's
+    # ``interrupt_response: True`` tears the response down itself and
+    # mirrors ``input_audio_buffer.speech_started``. With manual VAD (the
+    # default) no such event ever comes from upstream — the relay's own
+    # Silero barge-in sends ``response.cancel`` instead and waits for its
+    # terminal event, so this set only matters in the server-VAD mode.
     _RESPONSE_INTERRUPT_TYPES = frozenset({
         "input_audio_buffer.speech_started",
         "output_audio_buffer.cleared",
     })
 
-    # Backstop: a gate active this long with no terminal/interrupt event is
-    # a lost event, not a genuinely in-flight response.
+    # Backstop: a gate active this long with no terminal event AND no
+    # progress on the response is a lost event, not a genuinely in-flight
+    # response. The clock is refreshed by every ``response.*`` progress
+    # event (see ``on_inbound_event``), so this is 15s of *silence*, not a
+    # cap on how long a reply may take. Before that refresh existed the
+    # watchdog shipped a parked ``response.create`` 15s into a perfectly
+    # healthy 28s reply and the model answered twice, talking over itself
+    # (observed 2026-12-03, session b140c349 at t+3832).
     _RESPONSE_ACTIVE_STALE_SECONDS = 15.0
+
+    # Tighter bound for the optimistic window: we sent ``response.create``
+    # but no ``response.created`` came back. Observed acks land in
+    # 1.5–4s, so anything past this is a create the upstream dropped (a
+    # rejected commit, for instance) and the gate must not hold the next
+    # turn for the full 15s.
+    _RESPONSE_PENDING_STALE_SECONDS = 10.0
+
+    # Progress on the in-flight response: any upstream ``response.*``
+    # event that isn't terminal proves it is still alive.
+    _RESPONSE_PROGRESS_PREFIX = "response."
 
     def _set_response_active(self, active: bool) -> None:
         """Single writer for the gate flag so the staleness clock stays honest."""
         self._response_active = active
         self._response_active_since = time.monotonic() if active else 0.0
+        if not active:
+            self._response_created = False
 
     def _gate_is_stale(self) -> bool:
         """True when the active gate has outlived any plausible real response."""
         if not self._response_active:
             return False
-        return (
-            time.monotonic() - self._response_active_since
-            >= self._RESPONSE_ACTIVE_STALE_SECONDS
+        limit = (
+            self._RESPONSE_ACTIVE_STALE_SECONDS
+            if self._response_created
+            else self._RESPONSE_PENDING_STALE_SECONDS
         )
+        return time.monotonic() - self._response_active_since >= limit
 
     def should_gate_event(self, event: dict[str, Any]) -> bool:
         """Defer ``response.create`` while another response is in flight.
@@ -867,6 +928,7 @@ class QwenVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
         evt_type = event.get("type", "")
         if evt_type == "response.created":
             self._set_response_active(True)
+            self._response_created = True
         elif evt_type in self._RESPONSE_TERMINAL_TYPES:
             self._set_response_active(False)
         elif evt_type in self._RESPONSE_INTERRUPT_TYPES:
@@ -875,6 +937,11 @@ class QwenVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
             # never arrive.
             if self._response_active:
                 self._set_response_active(False)
+        elif self._response_active and evt_type.startswith(self._RESPONSE_PROGRESS_PREFIX):
+            # Still streaming (transcript/audio deltas, item boundaries):
+            # restart the staleness clock so the watchdog can't mistake a
+            # long-but-healthy reply for a lost terminal event.
+            self._response_active_since = time.monotonic()
 
     def gate_cleared(self) -> bool:
         """True once no response is in flight, so deferred frames can ship.
@@ -901,6 +968,24 @@ class QwenVoiceProvider(BaseVoiceProvider, ToolCallAccumulator):
         gets force-cleared by the watchdog.
         """
         self._set_response_active(True)
+        # Explicit, even though every path into here has just cleared the
+        # flag: the upstream has not acked this response, so a cancel is
+        # not legal yet and the barge-in path must not emit one.
+        self._response_created = False
+
+    @property
+    def response_in_flight(self) -> bool:
+        """Side-effect-free read of the active-response window (barge-in path)."""
+        return self._response_active
+
+    @property
+    def response_created_upstream(self) -> bool:
+        """True once DashScope acked the response with ``response.created``.
+
+        ``response.cancel`` is only legal from this point on, so the
+        barge-in frames are gated on it.
+        """
+        return self._response_created
 
     # --- connection metadata ---------------------------------------------
 
