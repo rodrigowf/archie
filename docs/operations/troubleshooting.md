@@ -3,11 +3,12 @@ name: troubleshooting
 category: archie/operations
 tags: [troubleshooting, incidents, symptoms, fixes, jetson, deploy, context-sync, ssh, voice, android, search]
 created: 2026-04-20
-modified: 2026-11-07
+modified: 2026-12-05
 summary: Symptom → cause → fix table for every known Archie incident, each linked to the doc with the detail.
 source: curated (consolidated from all feedback_* and reference_* auto-memory notes, project_jetson_crash_2026_04_20.md, project_context_sync_delete_gating.md, project_indexer_full_reembed_fix_2026_06_17.md, project_voice_ghost_state_fix_2026_06_30.md (index line), project_qwen_voice_gate_no_staleness_clear.md (index line), assistant/infrastructure/server_hub_project.md, assistant/utilities/*.md, projects/video-editing/large_assets_outside_context.md; verified against code 2026-10-06)
 references:
   - debugging.md
+  - disk-space.md
   - working-rules.md
   - ../infrastructure/deployment.md
   - ../infrastructure/context-sync.md
@@ -126,4 +127,6 @@ matches, start from [debugging.md](debugging.md) and capture real logs first.
 | The composer's context ring reads 100 % (or any number far too high), and the longer a turn's tool use the worse it is | The backend derived `turn_complete.input_tokens` from the harness's end-of-turn `usage`, which is **cumulative over the turn's requests** (Claude) or the whole session (qwen-code / gemini-cli); every request re-sends the context, so the sum is ~N× the real context and the ring clamps at 100 % | Fixed 2026-11-07: the context size now comes from the turn's last main-loop request (spec 12 TOK-1). Gemini sessions still report the cumulative number. Cross-check a live session with `get_context_usage()` (the CLI's own `/context`) | [agent-sessions.md](../architecture/agent-sessions.md#context-window-accounting-tok-1) |
 | Parallel subagents all stop mid-work | API usage limit (six agents, 2026-10-03) | ≤ 4 long agents; resume with `SendMessage` | [working-rules.md](working-rules.md#git-and-parallel-work) |
 | Laptop disk at 98–100 % | AVD userdata + Gradle build outputs | Delete AVD overlays, `gradle clean` finished modules | [working-rules.md](working-rules.md#git-and-parallel-work) |
+| Jetson disk at 87 % (49 G of 59 G) | Accumulated caches and logs, not one culprit: `miniconda3/pkgs` tarballs, `/tmp` scratch dirs, unpacked `.git` loose objects, `kern.log` spam, the installed-already local CUDA deb repo | `conda clean -t -i` then `conda clean -p`; delete `/tmp` entries older than 3 d; `git gc --prune=now`; truncate `/var/log/{kern,syslog}.log` + `journalctl --vacuum-size=100M`; `apt-get purge cuda-repo-l4t-10-2-local` (CUDA itself stays). Freed 14 G on 2026-12-05 (87 % → 62 %) | [disk-space.md](disk-space.md) |
+| `/var/log/kern.log` grows ~40 MB/day and dominates the disk | A USB autosuspend cycle fires every ~3.6 s; each cycle logs `usb_suspend_both`, `tegra_pmc_utmi_phy_*_sleepwalk`, `entering/exiting ELPG`. 2.2 M of kern.log's 3.5 M lines (63 %) on 2026-12-05 | `/etc/rsyslog.d/10-drop-tegra-usb-pm.conf` drops those messages (loaded before `50-default.conf`, so `stop` beats the write rules). Treats the symptom — the autosuspend thrashing itself is undiagnosed | [disk-space.md](disk-space.md#the-kernlog-spam) |
 | Local server dies when the tool's shell exits | Not detached | `setsid … > logs/… 2>&1 &` | [working-rules.md](working-rules.md#processes-and-services) |
