@@ -39,8 +39,8 @@ standing big consumers, largest first:
 
 ## Safe cleanup order
 
-Roughly in increasing order of consequence. The 2026-12-05 run of all of these freed **11 G**
-(87 % → 67 %). Several steps need sudo — on the Jetson that is non-interactive via
+Roughly in increasing order of consequence. The 2026-12-05 run of all of these freed **14 G**
+(87 % → 62 %, 7.6 G → 22 G free). Several steps need sudo — on the Jetson that is non-interactive via
 `SERVER_PASSWORD` from `context/.env` (pattern documented in private memory under `deployment/`;
 note that `curl … | sudo tee` does not work with `sudo -S`, since stdin carries the password).
 
