@@ -205,6 +205,11 @@ class QwenSessionManager(BaseSessionManager):
         # a fork) it reports the session's accumulated telemetry, which
         # counts the whole context once per request.
         self._context_tokens: int | None = None
+        # The context window of the model that served the turn, from the
+        # ``contextWindowSize`` field on ``assistant`` lines (qwen-code 0.25+).
+        # Mirrors Claude's ``_result_context_window`` — the CLI knows the
+        # serving model's window better than our static table does.
+        self._context_window: int | None = None
 
     @property
     def provider_name(self) -> str:
@@ -795,6 +800,13 @@ class QwenSessionManager(BaseSessionManager):
                 prompt = (obj.get("usageMetadata") or {}).get("promptTokenCount")
                 if isinstance(prompt, int) and not isinstance(prompt, bool) and prompt > 0:
                     self._context_tokens = prompt
+                # ``contextWindowSize`` is the model's context window, reported
+                # by the CLI on each assistant line (qwen-code 0.25+).  Prefer
+                # it over the static table — same rationale as Claude's
+                # ``_result_context_window``.
+                ctx_win = obj.get("contextWindowSize")
+                if isinstance(ctx_win, int) and not isinstance(ctx_win, bool) and ctx_win > 0:
+                    self._context_window = ctx_win
             message = obj.get("message", {})
             for block in message.get("content", []):
                 if not isinstance(block, dict):
@@ -882,6 +894,7 @@ class QwenSessionManager(BaseSessionManager):
                 is_error=is_error,
                 result=result,
                 context_tokens=self._context_tokens,
+                context_window=self._context_window,
             ))
             return out
 

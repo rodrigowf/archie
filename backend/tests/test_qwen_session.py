@@ -350,6 +350,78 @@ class TestSendEventTranslation:
         assert done[0].context_tokens == 34_010
 
     @pytest.mark.asyncio
+    async def test_context_window_from_assistant_lines(self):
+        """``contextWindowSize`` on assistant lines drives the context ring denominator.
+
+        qwen-code 0.25+ reports the serving model's context window on each
+        assistant line.  Prefer it over the static ``(provider, model)`` table
+        — same rationale as Claude's ``_result_context_window``.  Subagent
+        lines are ignored (they have their own context).
+        """
+        def assistant(prompt_tokens: int, ctx_window: int | None = None,
+                      parent: str | None = None) -> dict:
+            obj: dict = {
+                "type": "assistant", "uuid": f"a-{prompt_tokens}", "session_id": "sess-1",
+                "parent_tool_use_id": parent,
+                "usageMetadata": {"promptTokenCount": prompt_tokens, "candidatesTokenCount": 20},
+                "message": {"id": "m", "type": "message", "role": "assistant",
+                            "content": [{"type": "text", "text": "ok"}]},
+            }
+            if ctx_window is not None:
+                obj["contextWindowSize"] = ctx_window
+            return obj
+
+        proc = _make_fake_proc([
+            _init_event(),
+            assistant(31_236, ctx_window=1_000_000),
+            assistant(50_000, ctx_window=200_000, parent="call_sub"),  # subagent — ignored
+            assistant(34_010, ctx_window=1_000_000),
+            _result_event(),
+        ])
+
+        sm = QwenSessionManager()
+        await sm.start()
+        events = []
+        with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
+            async for ev in sm.send("do things"):
+                events.append(ev)
+        await sm.stop()
+
+        done = [e for e in events if isinstance(e, TurnComplete)]
+        assert len(done) == 1
+        assert done[0].context_tokens == 34_010
+        assert done[0].context_window == 1_000_000
+
+    @pytest.mark.asyncio
+    async def test_context_window_absent_when_cli_does_not_report_it(self):
+        """Older qwen-code versions lack ``contextWindowSize`` — ``context_window`` stays None."""
+        def assistant(prompt_tokens: int) -> dict:
+            return {
+                "type": "assistant", "uuid": f"a-{prompt_tokens}", "session_id": "sess-1",
+                "usageMetadata": {"promptTokenCount": prompt_tokens, "candidatesTokenCount": 20},
+                "message": {"id": "m", "type": "message", "role": "assistant",
+                            "content": [{"type": "text", "text": "ok"}]},
+            }
+
+        proc = _make_fake_proc([
+            _init_event(),
+            assistant(34_010),
+            _result_event(),
+        ])
+
+        sm = QwenSessionManager()
+        await sm.start()
+        events = []
+        with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc)):
+            async for ev in sm.send("do things"):
+                events.append(ev)
+        await sm.stop()
+
+        done = [e for e in events if isinstance(e, TurnComplete)]
+        assert done[0].context_tokens == 34_010
+        assert done[0].context_window is None
+
+    @pytest.mark.asyncio
     async def test_tool_result_from_user_message(self):
         """Qwen sends tool results as user messages with tool_result blocks
         in the content array."""
