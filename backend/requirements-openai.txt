@@ -14,5 +14,10 @@ openai>=1.0.0
 # disable it and run Silero locally. We load the ONNX model file
 # directly (vendored in vendor/silero_vad_v5.onnx) — the pypi
 # silero-vad package transitively requires torch+torchaudio (~600MB)
-# which is way more than we need. onnxruntime is already pulled in
-# transitively by sentence-transformers.
+# which is way more than we need.
+#
+# Declared explicitly: it used to arrive transitively via
+# sentence-transformers, but that no longer holds (a clean install on
+# archie-server, 2026-12-12, came up without it and every /api/config
+# request 500'd on `import onnxruntime` in orchestrator/voice_vad.py).
+onnxruntime>=1.20
