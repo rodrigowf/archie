@@ -227,6 +227,19 @@ propagating or the Jetson has real local edits — investigate before resetting.
 
 ## Pitfalls
 
+- **A reset manifest makes deletions silently undo themselves.** Deletions are inferred only for
+  paths *already in the manifest* — "not in the manifest → new: copied, never deleted". So after
+  you clear `~/.local/state/context-sync/` (as you must when repointing a machine at a new peer),
+  there is a window in which deleting a file on one side does **not** delete it on the other:
+  the peer still has it, the path is not in the manifest, so it is treated as a new file and
+  **copied back**. The delete looks like it worked, then the file reappears.
+  - Seen on 2026-12-11/14: `archie-cli_aws_credentials.csv` was deleted on the laptop during a
+    credential cleanup and was quietly restored from the server, which is how it later turned up
+    as a new file staged for commit — the scrub had reported success but had not held.
+  - **When a deletion matters (secrets, anything you are removing on purpose), delete it on both
+    machines**, then confirm after a reconcile. Do not trust a one-sided `rm` until the manifest
+    has caught up.
+
 - **inotify budget.** Watches are a per-user limit (`fs.inotify.max_user_watches`) shared by every
   watcher. The laptop's is raised to 524,288 in `/etc/sysctl.d/60-inotify.conf` (2026-10-09; it
   was 65,536 and ran out again when a VS Code instance with a large JS project open held ~51k
