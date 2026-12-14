@@ -338,7 +338,11 @@ rsync_dir() {
   else src="${REMOTE}:${REMOTE_DIR}/"; dst="$LOCAL_DIR/"; fi
   [[ $- == *e* ]] && errexit=1
   set +e
-  out=$(rsync -az --update --prune-empty-dirs --out-format='%n' "${scope[@]}" \
+  # -H preserves hardlinks. Without it rsync expands each link into a full copy
+  # on the far side: after the 2026-12-11 cloud migration the server held ~2.5 GB
+  # more than the laptop for byte-identical content. It only applies to files
+  # sent in one rsync run, and it does not re-link what is already there.
+  out=$(rsync -azH --update --prune-empty-dirs --out-format='%n' "${scope[@]}" \
     "${RSYNC_EXCLUDES[@]}" \
     --exclude-from="$extra" \
     -e "ssh $SSH_OPTS" \
