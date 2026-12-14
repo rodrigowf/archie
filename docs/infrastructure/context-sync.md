@@ -203,13 +203,13 @@ the login session.
 ## Git on the server's context repo
 
 `context/` is also a git repo (`assistant-context`, branch `main`) for versioning. Commit and push
-from the laptop. **On the Jetson, never `git pull` the context repo**: rsync keeps its working tree
+from the laptop. **On the server, never `git pull` the context repo**: rsync keeps its working tree
 current but not its `.git/`, so the tree always looks dirty to git; `pull` refuses, and
 stash/checkout/pull-rebase rewrite files that rsync then echoes back to the laptop. Use a
 metadata-only reset:
 
 ```bash
-sshpass -p "$SERVER_PASSWORD" ssh -o StrictHostKeyChecking=no rodrigo@192.168.0.200 << 'REMOTE'
+ssh rodrigo@<server> << 'REMOTE'
 cd /home/rodrigo/assistant/context || { echo "NO DIR"; exit 1; }
 git fetch -q origin && git reset --mixed origin/main
 git status --short
@@ -224,6 +224,34 @@ propagating or the Jetson has real local edits — investigate before resetting.
 
 **This rule is for `context/` only.** The main `~/assistant` repo is not rsynced and uses normal git
 ([deployment.md](deployment.md#rules-and-why)); `reset --mixed` there leaves stale code on disk.
+
+## Backing up `context/` to GitHub
+
+The sync keeps two live copies; the git repo (`assistant-context`, private) is the off-site,
+versioned one. Push it from the laptop, then bring the server's metadata into line with the
+`reset --mixed` above. Keys live in this repo by design (`.env`, `secrets/` are tracked) — it is
+private.
+
+Two things make a backup push fail, both learned the hard way on 2026-12-14:
+
+- **GitHub rejects any file over 100 MiB — and rejects the whole push with it.** One oversized
+  blob blocks every future backup. Conversation transcripts cross that line surprisingly easily:
+  roughly 45% of the bytes in an image-heavy project session are base64 screenshots inside tool
+  results, so a long avatar or UI session reaches 100 MiB while its text is only a few MB.
+  `shared/scripts/archive_large_transcripts.py` handles this — it writes a verified zstd snapshot
+  to `context/archive/<id>.jsonl.zst` (126 → 40 MiB in the first real case), leaves the live file
+  untouched, and warns about transcripts approaching the limit or missing from `.gitignore`.
+  Run it before a backup push.
+  - **Do not reach for Git LFS.** It stores a whole new copy per version with no delta
+    compression, and transcripts are append-only files that change constantly — it would burn the
+    quota fast. Plain git deltas append-only text well; the only real problem is the file limit.
+  - **Do not strip the images out of a live transcript.** The app, session resume, the history
+    index and `/api/sessions/<id>/tool-images/...` all read these files in place. Externalising
+    tool images is a harness feature, not a cleanup.
+  - **zstd, not gzip:** gzip manages ~1.5x on this content (base64 of already-compressed images);
+    zstd's larger window finds repetition across them and gets ~3.1x.
+- **Check what `git add -A` is about to stage.** rsync temp files and other junk accumulate in
+  `context/`; the `.gitignore` has accumulated rules for each class as it was found.
 
 ## Pitfalls
 

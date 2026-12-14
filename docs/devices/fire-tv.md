@@ -58,7 +58,7 @@ to the server, next to its orchestrator socket. The backend's `TvHub` keeps one 
 
   ```
   TV_HOST_NAME=server
-  TV_HOST_SSH=rodrigo@192.168.0.200
+  TV_HOST_SSH=rodrigo@<server-tailnet-addr>
   ```
 
   and it re-runs itself on the Jetson over SSH (the same scheme as `browser_cmd.py`; on the
@@ -151,6 +151,37 @@ adb -s 192.168.0.15:5555 shell "dumpsys activity services com.example.tvserverhu
 adb -s 192.168.0.15:5555 shell am start -n com.example.tvserverhub/.MainActivity
 ```
 
+## Tailscale (since 2026-12-14)
+
+The backend moved off the LAN to a tailnet-only cloud server, so **the TV has to be a tailnet node
+to reach Archie at all**. Fire OS 7+/Android 8+ qualifies; the AFTKM runs Android 11.
+
+1. Sideload the universal APK — there is no Play/Appstore build for Fire TV:
+   `curl -fsSLO https://pkgs.tailscale.com/stable/tailscale-android-universal-<ver>.apk`
+   then `adb -s $TV install -r tailscale-android-universal-<ver>.apk`.
+2. Launch it (`monkey -p com.tailscale.ipn -c android.intent.category.LAUNCHER 1`), accept the
+   Android VPN-consent dialog, and authenticate: the app shows a **QR code and a device code** —
+   scanning the QR with an already-signed-in phone is far quicker than typing the code into the
+   admin console.
+3. Make it survive a power cycle:
+   `adb -s $TV shell settings put secure always_on_vpn_app com.tailscale.ipn`.
+   (Tailscale also registers a `BOOT_COMPLETED` receiver, but always-on VPN is the reliable part.)
+4. Point the Archie TV app at the server: **Settings → Connection → Server → Enter address**, then
+   the tailnet URL (`https://archie-server.<tailnet>.ts.net`). See [tv.md](../clients/tv.md).
+
+Driving those screens over adb has three traps worth knowing:
+
+- **tv-material Compose screens ignore `input tap`.** Focus moves only with D-pad key events
+  (`KEYCODE_DPAD_*` + `KEYCODE_DPAD_CENTER`). System dialogs (the VPN consent) and the Amazon IME
+  *do* accept taps, and `uiautomator dump` gives their exact bounds — Compose screens report no
+  clickable/focused nodes at all, so screenshot and read the focus ring instead.
+- **`KEYCODE_ENTER` does not submit a text field while the on-screen keyboard is up** — it presses
+  whichever key the IME has focused, silently appending a character to what you typed. Type with
+  `input text`, then tap the IME's own Go/"Avançar" button by its bounds, and re-read the field
+  before submitting.
+- The adb authorisation dialog has to be accepted on the TV with the remote; nothing you do over
+  the network will clear it.
+
 ## Connecting (ADB)
 
 ADB is needed for the fallback cast, other apps, key events, screenshots and installing the apps.
@@ -180,7 +211,8 @@ Files in `context/public/` are served by the backend at the URL root (see
 [visualizations-and-sharing.md](../integrations/visualizations-and-sharing.md)), so a
 visualization is a URL the TV's WebView can open:
 
-- On the Jetson: `https://192.168.0.200/visualizations/<name>.html` (nginx on 443).
+- On the cloud server: `https://archie-server.<tailnet>.ts.net/visualizations/<name>.html`
+  (`tailscale serve` on 443; it was `https://192.168.0.200/...` via nginx on the Jetson).
 - On a dev machine: `http://<lan-ip>:8765/visualizations/<name>.html` (the backend directly).
   The old Vite dev port 5432 no longer serves visualizations, and the new dev servers
   (5450/5451) do not proxy `/visualizations`.
@@ -223,9 +255,10 @@ Tests: `backend/tests/test_api_visualizations_cast.py`.
 - Pages for the TV should be self-contained (inline CSS/JS), sized for 1920×1080 and navigable
   with the D-pad (arrow keys + Enter); a mouse-only page is unusable from the remote.
 - The launcher's "Agentic" tile points at `https://192.168.0.200/agentic/voice/`, a path from
-  the pre-Archie setup. It still works: the backend's SPA catch-all answers any unknown path with
-  the web app's `index.html` (absolute `/assets/…` URLs, hash routing), so the tile opens the
-  Archie app — the same bytes as `https://192.168.0.200/`. Don't point it at `/` without also
+  the pre-Archie setup. **That address died with the Jetson on 2026-12-11** — the tile now leads
+  nowhere and needs repointing at the server's tailnet URL. It used to work because the backend's
+  SPA catch-all answers any unknown path with the web app's `index.html` (absolute `/assets/…`
+  URLs, hash routing), so the tile opened the Archie app. Don't point it at `/` without also
   changing `WebViewScreen.kt`: its Menu-key "Agentic Options" dialog (clear cache, storage and
   cookies, then reload) is enabled by `url.contains("agentic")`.
 
