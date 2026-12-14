@@ -45,15 +45,17 @@ Exit codes:
   3  usage error (bad arguments; several TVs and no --device)
 
 The command endpoint is loopback-only, so this must run on the machine whose
-backend the TV is connected to (the Jetson, hostname "server"). On the laptop,
-set in context/.env (synced to both machines):
+backend the TV is connected to (the cloud server, hostname "archie-server").
+On the laptop, set in context/.env (synced to both machines):
 
-    TV_HOST_NAME=server
-    TV_HOST_SSH=rodrigo@192.168.0.200
+    TV_HOST_NAME=archie-server
+    TV_HOST_SSH=rodrigo@100.86.231.32
     TV_HOST_PATH=~/assistant          (optional)
 
-and the whole invocation is re-run on the Jetson over SSH (like browser_cmd.py).
-On the Jetson the hostname matches TV_HOST_NAME, so it runs locally.
+and the whole invocation is re-run on the server over SSH (like browser_cmd.py).
+On the server the hostname matches TV_HOST_NAME, so it runs locally. Because
+context/.env is shared by both machines, the address must be the tailnet one —
+a LAN address only resolves from inside the house.
 """
 
 from __future__ import annotations
