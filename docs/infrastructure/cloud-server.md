@@ -154,6 +154,33 @@ requirements files but worth knowing as a class of bug: a package that only ever
 the failure surfaces far from the cause — a missing `onnxruntime` made every `/api/config` request
 return 500 from `orchestrator/voice_vad.py`, which merely looks like "the Settings page is broken".
 
+### Browsers on the server
+
+There are two browser paths in Archie and the server only provides one of them. Keep them apart:
+
+| Path | Browser | Lives on | Use |
+|---|---|---|---|
+| `chrome-devtools` MCP (`/debug-app`) | a throwaway, logged-out Chrome | **the server** | Testing Archie's own UI, scraping a public page, performance traces |
+| `/browser-control` skill + the browser extension | Rodrigo's **real, logged-in** Chrome | the laptop | Anything needing an account session |
+
+Installing Chrome on the server therefore adds automation, not access to logged-in sites. The
+logged-in path still reaches the laptop's Chrome through `BROWSER_HOST_SSH` in `context/.env`,
+which works from the server as long as the laptop is on the tailnet.
+
+Two details make this work headlessly:
+
+- **Chrome's own sandbox is fine** on a current Ubuntu cloud image even with
+  `kernel.apparmor_restrict_unprivileged_userns=1`, because the Chrome package ships an AppArmor
+  profile. Do not reach for `--no-sandbox`.
+- **`.mcp.json` is tracked in git and shared by every machine**, so it must not hard-code a
+  machine-specific Node path or assume a display. It points at
+  `shared/scripts/chrome-devtools-mcp.sh`, which picks the newest Node ≥ 20 (PATH first, then the
+  highest `~/.nvm` version) and adds `--headless` when there is no `DISPLAY`. The absolute path in
+  `.mcp.json` is safe precisely because every machine installs to the same path.
+
+Remember the caveat in [working-rules.md](../operations/working-rules.md): a headless screenshot
+does not prove CSS 3D or layout, so visual verification still belongs on a machine with a display.
+
 ### Unattended upgrades
 
 Cloud distro images usually enable `unattended-upgrades`. It will restart the backend during its
