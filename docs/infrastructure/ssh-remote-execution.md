@@ -110,7 +110,7 @@ exec ssh -T -o BatchMode=yes … rodrigo@192.168.0.28 "cd '/home/rodrigo/assista
 
 `CLAUDE_CODE_OAUTH_TOKEN` is forwarded when set locally, so remote sessions authenticate with the
 long-lived token instead of the remote's refreshable credentials file
-([deployment.md](deployment.md#claude-code-authentication-on-the-jetson)). The caller removes the
+([deployment.md](deployment.md#claude-code-authentication)). The caller removes the
 script when the session ends (`cleanup_ssh_wrapper_script`).
 
 ### Qwen and Gemini: direct argv

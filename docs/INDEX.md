@@ -22,7 +22,7 @@ browser, and they are served at `/memory/archie/<path>`.
 | [clients/](clients/INDEX.md) | Web app (+ Safari 12 build), Android apps, companion app, Chrome extension, legacy apps | [web.md](clients/web.md), [android.md](clients/android.md) |
 | [devices/](devices/INDEX.md) | The reference deployment's devices; Fire TV; photo servers | [devices.md](devices/devices.md) |
 | [integrations/](integrations/INDEX.md) | Skills system and catalog; YouTube; Google Photos; transcription (dictation + voice notes); visualizations and document sharing | [skills.md](integrations/skills.md) |
-| [infrastructure/](infrastructure/INDEX.md) | Laptop + Jetson topology, the Jetson server, deployment, context-sync, installation, SSH remote sessions | [topology.md](infrastructure/topology.md) |
+| [infrastructure/](infrastructure/INDEX.md) | Laptop + cloud-server topology, the 24/7 server, deployment, context-sync, installation, SSH remote sessions | [topology.md](infrastructure/topology.md) |
 | [operations/](operations/INDEX.md) | Working rules for agents, debugging playbook, symptom → fix table, refactor methodology | [working-rules.md](operations/working-rules.md) |
 | [history/](history/INDEX.md) | Timeline and historical records (handoffs, plans, logs) | [timeline.md](history/timeline.md) |
 | [specs/](specs/INDEX.md) | Normative client specs: information architecture, client protocol, web and Android architecture | [12-client-protocol.md](specs/12-client-protocol.md) |
@@ -34,7 +34,8 @@ Common questions:
 - *How does a message get from my phone to Claude and back?* → [system-overview](architecture/system-overview.md)
 - *What tools does the orchestrator have?* → [orchestrator](architecture/orchestrator.md)
 - *Voice is broken / stuck "preparing".* → [voice/lifecycle](voice/lifecycle.md), [troubleshooting](operations/troubleshooting.md)
-- *How do I deploy to the Jetson?* → [deployment](infrastructure/deployment.md)
+- *How do I deploy to the server?* → [deployment](infrastructure/deployment.md)
+- *Where does the 24/7 server run, and how is it reachable?* → [cloud-server](infrastructure/cloud-server.md)
 - *Where is X in the repo / what was the old path?* → [repo-layout](overview/repo-layout.md)
 - *What does this word mean?* → [glossary](overview/glossary.md)
 

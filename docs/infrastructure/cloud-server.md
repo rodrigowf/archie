@@ -1,0 +1,169 @@
+---
+name: cloud-server
+category: archie/infrastructure
+tags: [cloud, server, lightsail, aws, tailscale, systemd, tailnet, firewall, 24-7]
+created: 2026-12-14
+modified: 2026-12-14
+summary: The cloud VM that runs Archie 24/7 — why it replaced the Jetson, what runs on it, and the tailnet-only access model.
+source: curated (from the 2026-12-11/12 migration; verified against the running server 2026-12-14)
+references:
+  - topology.md
+  - jetson-server.md
+  - deployment.md
+  - context-sync.md
+  - installation.md
+  - ../operations/troubleshooting.md
+  - ../architecture/backend.md
+---
+
+# The cloud server
+
+Since **2026-12-11** Archie's 24/7 backend runs on a cloud VM instead of a machine in the house.
+The [Jetson](jetson-server.md) held that role until it was physically damaged along with the
+router port it depended on; rather than repair a single point of failure sitting on a home LAN,
+the server moved somewhere whose uptime does not depend on the house at all.
+
+The private specifics of Rodrigo's instance — provider account, hostnames, addresses, keys — are
+in `context/memory/deployment/`, not here. This doc describes the **shape** of the deployment so
+the design is reproducible.
+
+## Why a cloud VM
+
+| Property | Jetson | Cloud VM |
+|---|---|---|
+| Depends on the house LAN / power | yes | no |
+| Reachable when Rodrigo is out | only via the tailnet, if the house is up | always |
+| CPU | 4× Cortex-A57 @1.43 GHz (aarch64) | 2 modern x86_64 vCPU |
+| RAM | 4 GB shared with the GPU | 8 GB + 4 GB swap |
+| Storage | SD card | SSD, >100 GB free |
+| Can build the web dists | **no** (glibc too old for Node 20+) | **yes** (Node 26) |
+| Cost | hardware already owned | a fixed monthly bill |
+
+The practical wins beyond uptime: the box builds its own web dists, so the
+"build on the laptop and rsync" step in [deployment.md](deployment.md) is gone, and indexing and
+search are several times faster on an SSD than on the Jetson's SD card.
+
+No GPU is needed. Transcription is API-based (`backend/transcription/registry.py`) and the only
+model that runs locally is the MiniLM embedder behind search.
+
+## Sizing
+
+A 2 vCPU / 8 GB VM with ~160 GB of disk is comfortable for one user. What consumes the resources:
+
+- **RAM** — each agent CLI subprocess is a few hundred MB, and the warm search server holds the
+  embedding model (~1.5 GB). Several concurrent sessions plus the search server fit in 8 GB; swap
+  is there for the spikes.
+- **Disk** — the repo, the venv (~6 GB with torch) and `context/` (tens of GB and growing with
+  recordings and media).
+- **CPU** — bursty. Idle most of the time, with spikes on indexing and on agent turns, which makes
+  a burstable instance class a good fit.
+- **Bandwidth** — voice relay is the only bulky traffic, roughly 0.35 GB per hour of conversation.
+
+Pick a region close to the user: the backend sits in the path for the WebSocket voice relay and
+for every UI request, so latency is felt directly.
+
+## Access model: tailnet only
+
+**Nothing is exposed to the public internet.** The access design is:
+
+1. The backend binds `127.0.0.1` only.
+2. `tailscale serve` terminates TLS on the tailnet interface and proxies to the backend:
+   `tailscale serve --bg https / http://127.0.0.1:8765`, published at
+   `https://archie-server.<tailnet>.ts.net`. This yields a **real, publicly-trusted certificate**,
+   replacing the Jetson's self-signed one and its browser warnings.
+3. The cloud firewall allows exactly one inbound rule: **UDP 41641** for WireGuard direct
+   connections. TCP 22, 80 and 443 are closed. Tailscale still works without even that rule (it
+   falls back to DERP relays), but allowing it keeps connections direct.
+4. SSH goes over the tailnet address with a key; `sshd` is key-only
+   (`passwordauthentication no`). Closing public TCP 22 does not affect this — tailnet traffic
+   arrives inside the WireGuard tunnel, not through the public interface.
+
+The device credential is therefore the **Tailscale node key**: a device can reach Archie if and
+only if it is a node Rodrigo authorised in the tailnet. There are no application passwords, which
+suits a single-user system. The browser-origin guard in `backend/api/guard.py` already trusts
+`*.ts.net` as a Host suffix, so serving under the tailnet name needs no code change.
+
+### Things to get right
+
+- **Disable node-key expiry for the server** in the Tailscale admin console. Tailscale expires node
+  keys roughly every 180 days; when that happened to the Jetson it silently dropped off the tailnet
+  and looked like a network fault. With the public ports closed there is no LAN fallback, so an
+  expired key means no way in until you reopen a port from the provider's console.
+- **Tailscale SSH is a trap for automation here.** Under the default tailnet ACL it runs in `check`
+  mode, which demands periodic browser re-authentication — that breaks context-sync and every
+  other key-based automation. Plain key-based SSH over the tailnet is the better fit. (`tailscale
+  set --ssh` also refuses while you are connected over Tailscale, since it would reroute the live
+  session.)
+- **Keep a documented way back in.** The provider's firewall is managed from a web console, so a
+  port can always be reopened from a browser without access to the box. Keeping the distro's
+  default cloud user alongside the real one gives a second key-based login.
+
+### Devices that cannot join the tailnet
+
+Tailscale's clients require Android 8+ / iOS 15+. Older peripherals (the reference deployment's
+iPad mini 2 on iOS 12 and the Galaxy A300M on Android 5) therefore **cannot reach a tailnet-only
+server directly**. The options are, in order of preference:
+
+1. An always-on LAN box (a Pi, a mini PC) running `tailscaled` plus a reverse proxy at the address
+   those devices already point at. They need no changes at all.
+2. Retire them.
+
+A microcontroller (ESP8266/ESP32-class) is **not** a substitute: it cannot terminate TLS or proxy
+real traffic. Neither is a spare Android phone — the Android Tailscale client cannot advertise
+subnet routes.
+
+## What runs on the box
+
+| Unit | Role |
+|---|---|
+| `archie-backend.service` (system) | The backend, via `context/scripts/run.sh -m uvicorn api.app:create_app --factory --host 127.0.0.1 --port 8765`. `Restart=on-failure`, enabled at boot |
+| `context-sync.service` (**user**) | Bidirectional `context/` sync with the laptop — see [context-sync.md](context-sync.md). Needs `loginctl enable-linger` |
+| `tailscaled.service` | Tailnet membership and `tailscale serve` |
+
+**There is no nginx.** `tailscale serve` does the TLS termination the Jetson used nginx for.
+
+Always invoke the backend through `run.sh` rather than calling the venv's python with hand-copied
+`Environment=` lines. `run.sh` is the single place that sets `PYTHONPATH` and `CLAUDE_CONFIG_DIR`
+and sources `context/.env`; a unit that duplicates that drifts the moment `run.sh` changes.
+
+### Install layout
+
+Use the **same absolute install path as every other machine** (`/home/<user>/assistant`), with a
+user of the same name. Claude Code and Qwen Code key their session storage on the mangled absolute
+cwd (`/home/rodrigo/assistant` → `-home-rodrigo-assistant`), so a different path quietly breaks
+cross-machine session resume — see [topology.md](topology.md). Cloud images ship with their own
+default user (`ubuntu`, `ec2-user`, …); create the real user and move the install **before**
+transferring the bulk of `context/`.
+
+If you do move the install, **recreate the venv** rather than moving it: the scripts in
+`.venv/bin/` carry absolute shebangs.
+
+### Dependencies
+
+Install the backend requirements plus the provider extras actually in use
+(`requirements-claude.txt`, `-anthropic.txt`, `-openai.txt`), and the agent CLIs
+(`claude`, `qwen`, `gemini`, `codex`) **globally**, so they land on systemd's default `PATH` —
+a CLI installed under `~/.local/bin` or an nvm prefix is invisible to the service.
+
+Claude authenticates from `CLAUDE_CODE_OAUTH_TOKEN` in `context/.env`, which is synced, so a new
+machine needs no interactive login — see the auth section of [deployment.md](deployment.md).
+
+Two dependency traps found when building this server from scratch, both now fixed in the
+requirements files but worth knowing as a class of bug: a package that only ever arrived
+*transitively* (`orjson`, `python-multipart`, `onnxruntime`) is absent from a clean resolve, and
+the failure surfaces far from the cause — a missing `onnxruntime` made every `/api/config` request
+return 500 from `orchestrator/voice_vad.py`, which merely looks like "the Settings page is broken".
+
+### Unattended upgrades
+
+Cloud distro images usually enable `unattended-upgrades`. It will restart the backend during its
+nightly window. That is harmless — and a decent proof that the service recovers on its own — but it
+means the backend can bounce without anyone touching it. The Jetson had those timers disabled
+deliberately; decide which behaviour you want rather than inheriting the default by accident.
+
+## Backups
+
+`context/` is mirrored continuously to the laptop by [context-sync](context-sync.md), so the data
+that matters survives losing the instance. The instance's *own* configuration — units, Tailscale
+state, installed packages — is not covered by that; a provider-side snapshot is the cheap way to
+cover it.

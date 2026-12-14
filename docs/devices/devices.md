@@ -3,7 +3,7 @@ name: devices
 category: archie/devices
 tags: [devices, reference-deployment, jetson, laptop, samsung-a300m, poco, ipad, fire-tv, iphone, adb, lan]
 created: 2026-04-14
-modified: 2026-10-06
+modified: 2026-12-14
 summary: The reference deployment — every machine and device, its role, address, client app, access path and driving skill.
 source: curated (consolidated from memory notes assistant/devices/peripheral_devices.md, assistant/infrastructure/features_and_integrations_summary.md (device table), assistant/infrastructure/repo_layout_cutover_2026_10.md, assistant/android/android_device_project.md, ORCHESTRATOR_MEMORY.md (Devices); verified against code 2026-10-06)
 references:
@@ -25,19 +25,27 @@ references:
 
 # Devices — the reference deployment
 
-Archie is one backend (normally on the Jetson) with several client surfaces around the house.
-Every client talks to the backend over the LAN (`192.168.0.0/24`); nothing is exposed outside it.
-This page is the single table of what runs where in the reference deployment; machine-level
-detail for the two computers is in [topology.md](../infrastructure/topology.md) and
-[jetson-server.md](../infrastructure/jetson-server.md).
+Archie is one backend (since 2026-12-11 a **cloud server**, before that the Jetson) with several
+client surfaces around the house. Clients reach the backend over the **tailnet**; nothing is
+exposed to the public internet. This page is the single table of what runs where in the reference
+deployment; machine-level detail for the computers is in
+[topology.md](../infrastructure/topology.md) and [cloud-server.md](../infrastructure/cloud-server.md).
+
+> **The move off the LAN changed what each device can reach.** A client must be a tailnet node to
+> talk to the server. The laptop and the POCO already are; the Fire TV can be (Android 11). The
+> **iPad mini 2 (iOS 12) and the A300M (Android 5) cannot run Tailscale at all** and are offline
+> until a LAN bridge exists — see the access-model section of
+> [cloud-server.md](../infrastructure/cloud-server.md). The LAN addresses below remain correct for
+> adb and for device-to-device traffic.
 
 | Device | Role | OS | LAN address | Runs | Reached by | Skill |
 |---|---|---|---|---|---|---|
-| **Jetson Nano** | 24/7 server hub: backend, orchestrator, web app, search | Linux for Tegra (aarch64), 4 GB RAM | `192.168.0.200` (static) | `agentic-backend.service` (uvicorn on 127.0.0.1:8765) behind nginx on 80/443 | `ssh rodrigo@192.168.0.200`; `https://192.168.0.200/` | `/server-management` |
+| **Cloud server** | 24/7 server hub: backend, orchestrator, web app, search | Linux (x86_64), 8 GB RAM | tailnet only (not on the LAN) | `archie-backend.service` (uvicorn on 127.0.0.1:8765) behind `tailscale serve` on 443 | `ssh rodrigo@<tailnet-addr>`; `https://archie-server.<tailnet>.ts.net/` | `/server-management` |
+| **Jetson Nano** *(retired 2026-12-11)* | Was the 24/7 server hub until hardware damage | Linux for Tegra (aarch64), 4 GB RAM | `192.168.0.200` (static) | — | — | — |
 | **Laptop** | Development, builds (web dists, APKs), heavier workloads; Chrome host for browser control | Linux | `192.168.0.230` (static) | Same repo at `~/assistant`; local backend on 8765 when needed; `browser_daemon.py` on 127.0.0.1:8766 | local; `ssh rodrigo@192.168.0.230` | `/debug-app`, `/android-dev`, `/browser-control` |
 | **Samsung Galaxy A300M** (SM-A300M) | Dedicated always-on voice terminal ("Archie lite") in the living room | Android 5.0.2 (API 21), 888 MB RAM | `192.168.0.225` (static) | Lite app `com.assistant.peripheral` ([android.md](../clients/android.md)) + companion `com.assistant.device` ([android-device.md](../clients/android-device.md)) | adb USB serial `06e4f224` or WiFi `192.168.0.225:5555` | `/android-dev` |
 | **POCO X7 Pro** | Rodrigo's personal phone: Archie on the go | Android 15 / HyperOS 2 | DHCP | Main app `com.assistant.archie`; the old `com.assistant.peripheral` v1.0.9 still installed (wake word off) | adb USB serial `HAOF4P8XLJ9DQCPJ` | `/android-dev` |
-| **iPad mini 2** | Stationary visual peripheral: watch sessions and the orchestrator, chat | iOS 12 / Safari 12 | DHCP | Web compat build ([web.md](../clients/web.md)) | browser at `http://192.168.0.200/compat/`; console via `logs/remote_console.log` | — |
+| **iPad mini 2** | Stationary visual peripheral: watch sessions and the orchestrator, chat. **Offline since the server left the LAN** — cannot run Tailscale (iOS 12) | iOS 12 / Safari 12 | DHCP | Web compat build ([web.md](../clients/web.md)) | was `http://192.168.0.200/compat/`; needs a LAN bridge | — |
 | **Fire TV Stick** (AFTKM) | Large-screen display: visualizations, web pages, media apps | Fire OS (Android 11) | `192.168.0.192` (DHCP, may change; found by MAC — was `.16` before 2026-10-27) | TvServerHub launcher `com.example.tvserverhub` ([fire-tv.md](fire-tv.md)) | adb `192.168.0.192:5555` | `/connect-tv`, `/tv-remote`, `/tv-dev`, `/create-viz` |
 | **iPhone 11** | Media capture; photo library served over the LAN | iOS (latest) | DHCP (last seen `192.168.0.34`) | Pythonista 3 photo server on port 3691 ([photo-servers.md](photo-servers.md)) | `http://<iphone-ip>:3691` | `/iphone-photos` |
 
@@ -45,15 +53,19 @@ The skills are agent runbooks in `context/skills/<name>/SKILL.md` (private repo)
 
 ## Per-device notes
 
-**Jetson Nano.** Runs the backend under systemd; restart only with
-`sudo systemctl restart agentic-backend.service` (never by killing the PID). It has no Node, so
-web dists and APKs are built on the laptop. Code arrives by `git pull`, `context/` by the
-context-sync service. Details: [jetson-server.md](../infrastructure/jetson-server.md).
+**Cloud server.** Runs the backend under systemd; restart only with
+`sudo systemctl restart archie-backend.service` (never by killing the PID). Unlike the Jetson it
+has Node, so it builds its own web dists; APKs are still built on the laptop. Code arrives by
+`git pull`, `context/` by the context-sync service. Details:
+[cloud-server.md](../infrastructure/cloud-server.md).
 
-**Laptop.** Same install path (`~/assistant`) as the Jetson, so session cwds and paths are
+**Jetson Nano (retired).** Kept powered down; still the reference for restoring a small
+always-on box. Details: [jetson-server.md](../infrastructure/jetson-server.md).
+
+**Laptop.** Same install path (`~/assistant`) as the server, so session cwds and paths are
 identical on both and sessions resume on either. Heavy jobs (Gradle, npm builds, emulators) run
 one at a time behind `/tmp/archie-locks/*.lock` with `nice -n 15` — see
-[android.md](../clients/android.md). The Jetson can spawn Claude sessions here over SSH
+[android.md](../clients/android.md). The server can spawn Claude sessions here over SSH
 ([ssh-remote-execution.md](../infrastructure/ssh-remote-execution.md)), which is also how
 browser-control commands reach the laptop's Chrome ([browser-extension.md](../clients/browser-extension.md)).
 
@@ -103,12 +115,14 @@ on the iPad, and develops on the laptop.
 
 ## Network notes
 
-- Clients reach the Jetson by LAN IP. There is no remote access path in the reference
-  deployment; using Archie outside the LAN would need a VPN.
-- The Jetson's HTTPS certificate is signed by a private CA. Browsers accept it after a
-  click-through exception, but contexts with no UI (an extension service worker's `wss://`, some
-  WebViews) cannot, which is why some integrations use plain HTTP on loopback or accept the
-  server's certificate explicitly.
+- Clients reach the server over the **tailnet**, from anywhere — the LAN is no longer the
+  boundary, and Archie works away from the house. Devices that cannot join the tailnet cannot
+  reach it at all.
+- **The certificate problem is gone.** `tailscale serve` presents a publicly-trusted certificate
+  for the server's `*.ts.net` name, so there is no click-through exception and no private CA. The
+  Jetson's self-signed certificate used to break contexts with no UI (an extension service
+  worker's `wss://`, some WebViews), which is why some integrations still use plain HTTP on
+  loopback.
 - Microphone and WebRTC in a browser require a secure context: open the web app over `https://`
   (or `localhost`) on devices that use voice.
 

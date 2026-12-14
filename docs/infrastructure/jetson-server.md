@@ -3,7 +3,7 @@ name: jetson-server
 category: archie/infrastructure
 tags: [jetson, server, systemd, nginx, power-mode, thermal, baseline-image, watchdog, security, fb0-blank, memory-baseline]
 created: 2026-02-23
-modified: 2026-10-06
+modified: 2026-12-14
 summary: The Jetson Nano 24/7 server — hardware, services, power/thermal setup, restore images, crash guardrails, security, resource budget.
 source: curated (consolidated from memory notes assistant/infrastructure/server_hub_project.md, project_jetson_crash_2026_04_20.md, project_jetson_thermal_optimum_2026_05_15.md, reference_jetson_access.md, feedback_use_systemd_service_for_jetson_backend.md, project_indexer_full_reembed_fix_2026_06_17.md; verified against code 2026-10-06)
 references:
@@ -18,6 +18,13 @@ references:
 ---
 
 # Jetson Nano server
+
+> **Retired as Archie's 24/7 server on 2026-12-11.** The board was physically damaged along with
+> the router port it depended on. Its role moved to a cloud VM reached only over the tailnet —
+> see [cloud-server.md](cloud-server.md), with the two-machine picture in
+> [topology.md](topology.md). This document is kept as the record of how the box was configured:
+> it is still the reference for restoring it, and several hard-won lessons here (power/thermal
+> limits, the SD-card crash guardrails, the memory budget) apply to any small always-on box.
 
 The Jetson Nano is Archie's always-on server: it runs the backend 24/7 and every peripheral connects
 to it. This doc describes the box as it is configured; the deploy procedure is in

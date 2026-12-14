@@ -4,7 +4,7 @@ category: archie/infrastructure
 tags: [context-sync, rsync, inotifywait, systemd, git, delete-gating, tombstones, inotify, vscode, large-files]
 created: 2026-04-17
 modified: 2026-11-07
-summary: The context-sync service that mirrors context/ between laptop and Jetson — design, install, delete gating, git rule, pitfalls.
+summary: The context-sync service that mirrors context/ between the laptop and the 24/7 server — design, install, delete gating, git rule, pitfalls.
 source: curated (consolidated from memory notes assistant/infrastructure/server_hub_project.md, project_context_sync_delete_gating.md, feedback_jetson_main_repo_normal_git.md, assistant/utilities/review_artifacts_location.md, projects/video-editing/large_assets_outside_context.md, assistant/infrastructure/repo_layout_cutover_2026_10.md; verified against infra/sync/ 2026-10-06)
 references:
   - topology.md
@@ -18,9 +18,17 @@ references:
 # context-sync
 
 `context-sync` keeps the private `context/` folder (conversations, memory, skills, scripts, `.env`,
-secrets, `public/`) identical on the laptop and the Jetson in near real time. It is a bash script
+secrets, `public/`) identical on the laptop and the 24/7 server in near real time. It is a bash script
 run as a **systemd user service on both machines**; each side watches its own `context/` and pushes
 changes to the other. Code is not synced this way — see [topology.md](topology.md).
+
+Since 2026-12-11 the remote is the [cloud server](cloud-server.md), reached over the tailnet, and
+this pair doubles as the **backup** of `context/`: the laptop holds a continuously-updated copy of
+everything on the server. Passages below that say "the Jetson" describe the earlier LAN server;
+the behaviour is the same for any remote. A first sync to a *new* remote moves the whole tree, so
+expect it to run for a while — but let it run: on 2026-12-11 several hours were lost to hand-rolled
+`tar`/`rsync` transfers that all stalled, and the plain service then carried the full ~14 GB
+overnight unattended.
 
 | File | Role |
 |---|---|
@@ -29,7 +37,7 @@ changes to the other. Code is not synced this way — see [topology.md](topology
 | `infra/sync/install.sh` | Checks deps, requires `config.env`, copies the unit to `~/.config/systemd/user/` with `%h` expanded, enables and starts it |
 | `install/sync.env` | Template for `config.env` |
 | `infra/sync/config.env` | **Gitignored**, per machine: which machine is the remote |
-| `infra/sync/config.jetson.env` | Tracked Jetson-direction config (copy to `config.env` on the Jetson) |
+| `infra/sync/config.jetson.env` | Tracked example of a server-side config (written for the Jetson; copy to `config.env` on the remote and edit) |
 | `infra/sync/README.md` | Operator README |
 
 ## Configuration
@@ -39,7 +47,7 @@ changes to the other. Code is not synced this way — see [topology.md](topology
 | Variable | Meaning |
 |---|---|
 | `LOCAL_DIR` | Local `context/` (absolute, no trailing slash) |
-| `REMOTE_HOST`, `REMOTE_USER` | The other machine (laptop config → `192.168.0.200`; Jetson config → `192.168.0.230`) |
+| `REMOTE_HOST`, `REMOTE_USER` | The other machine. With a tailnet-only server both sides use tailnet addresses; a LAN server used its LAN IP |
 | `REMOTE_HOSTS` | Optional — every address the remote answers on, space-separated, best first (LAN, then a VPN/tailnet address). The first that answers is used and the list is re-probed whenever it stops answering. Unset = just `REMOTE_HOST`. See step 7 |
 | `RECONCILE_SECONDS_FALLBACK` | Default `60` — the reconcile interval while a non-primary address is in use |
 | `REMOTE_DIR` | Remote `context/` — same path on both machines |
@@ -188,9 +196,11 @@ systemctl --user restart context-sync
 systemctl --user stop context-sync            # e.g. during a large render inside context/
 ```
 
-On the Jetson, run the same commands over SSH (`ssh rodrigo@192.168.0.200 "systemctl --user status context-sync"`).
+On the remote, run the same commands over SSH (`ssh rodrigo@<server> "systemctl --user status context-sync"`).
+The service is a **user** unit, so the remote needs `loginctl enable-linger <user>` or it dies with
+the login session.
 
-## Git on the Jetson's context repo
+## Git on the server's context repo
 
 `context/` is also a git repo (`assistant-context`, branch `main`) for versioning. Commit and push
 from the laptop. **On the Jetson, never `git pull` the context repo**: rsync keeps its working tree
