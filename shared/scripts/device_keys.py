@@ -25,6 +25,7 @@ code can be asked for by voice when a device loses its cookie.
 from __future__ import annotations
 
 import argparse
+import os
 import secrets
 import sys
 from datetime import datetime, timedelta, timezone
@@ -39,7 +40,32 @@ ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 CODE_LENGTH = 12
 CODE_MINUTES = 15
 
-PUBLIC_URL = "https://52.67.97.210"
+
+def public_url() -> str:
+    """Where the enrolment link points.
+
+    Read from the server certificate's first IP (or DNS) subjectAltName rather than hardcoded:
+    this file is in the public repository, and the certificate already *is* the statement of
+    what address the public door answers on. `ARCHIE_PUBLIC_URL` overrides.
+    """
+    override = os.environ.get("ARCHIE_PUBLIC_URL", "").strip()
+    if override:
+        return override.rstrip("/")
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives.serialization import Encoding  # noqa: F401
+
+        cert = x509.load_pem_x509_certificate(
+            (registry.path.parent / "pki" / "server.crt.pem").read_bytes()
+        )
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        hosts = [str(ip) for ip in san.get_values_for_type(x509.IPAddress)]
+        hosts += san.get_values_for_type(x509.DNSName)
+        if hosts:
+            return f"https://{hosts[0]}"
+    except Exception:
+        pass
+    return "https://<the server's public address>"
 
 
 def _now() -> datetime:
@@ -107,7 +133,7 @@ def cmd_new_code(args: argparse.Namespace) -> int:
 
     pretty = "-".join(code[i:i + 4] for i in range(0, len(code), 4))
     print(f"Enrolment code for {args.name}:  {pretty}")
-    print(f"Open on the device:  {args.url}/enroll#{code}")
+    print(f"Open on the device:  {args.url or public_url()}/enroll#{code}")
     print(f"\nSingle use, expires in {args.minutes} minutes "
           f"({expires:%H:%M} UTC). If it is refused as already used, it leaked.")
     return 0
@@ -153,7 +179,7 @@ def main() -> int:
     p = sub.add_parser("new-code", help="mint a one-shot enrolment code")
     p.add_argument("name", help="device name, e.g. ipad-mini-2")
     p.add_argument("--minutes", type=int, default=CODE_MINUTES)
-    p.add_argument("--url", default=PUBLIC_URL)
+    p.add_argument("--url", default=None, help="default: from the server certificate")
     p.add_argument("--replace", action="store_true", help="device is already provisioned")
     p.set_defaults(fn=cmd_new_code)
 

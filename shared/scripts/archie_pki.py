@@ -8,7 +8,7 @@ over the internet on the Lightsail static IP. The public door uses *our own* CA
 rather than a public one, which buys three things:
 
   * **No domain name.** Public CAs issue for names; our CA is happy to issue for
-    `IP:52.67.97.210`, so there is nothing to register, no DNS, no ACME, and
+    an IP address directly, so there is nothing to register, no DNS, no ACME, and
     port 80 stays shut.
   * **Ancient devices work.** The iPad mini 2 (iOS 12) and the Galaxy A300M
     (Android 5.0.2) predate ISRG Root X1, so a Let's Encrypt chain is untrusted

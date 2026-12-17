@@ -22,13 +22,13 @@ where the credential is a **client certificate** issued by Archie's own CA.
 ## Shape
 
 ```
-Internet ──► 52.67.97.210:443 ──► Caddy  (bound to the ens5 address ONLY)
+Internet ──► <public-ip>:443   ──► Caddy  (bound to the ens5 address ONLY)
                                     │ require_and_verify against Archie's CA
                                     │ stamps X-Archie-Public and the cert fingerprint
                                     ▼
                                  127.0.0.1:8765  (the one backend)
                                     ▲
-Tailnet  ──► 100.86.231.32:443 ──► tailscaled `serve`   ← untouched
+Tailnet  ──► <tailnet-ip>:443  ──► tailscaled `serve`   ← untouched
 ```
 
 Two doors, one backend process. Both proxies connect from loopback, so the socket's peer
@@ -126,7 +126,7 @@ public listener, that header can only be a forgery.
 
 Some clients cannot present a client certificate cleanly. For those,
 `backend/api/routes/public.py` offers a per-device bearer token obtained through a one-shot
-code (`device_keys.py new-code <device>`), redeemed by opening `https://<ip>/enroll#<code>` and
+code (`device_keys.py new-code <device>`), redeemed by opening `https://<public-ip>/enroll#<code>` and
 stored as a long-lived `HttpOnly; Secure; SameSite=Lax` cookie.
 
 The design point is that **the thing which travels is nearly worthless**. The token is
@@ -145,7 +145,7 @@ access logs and `Referer`. `HttpOnly` also stops Safari's ITP capping the cookie
 Both were found by testing, not by reading the config. Re-check them after any Caddyfile edit.
 
 **1. A site address with a host disables mTLS for IP clients.** Writing
-`https://52.67.97.210:443 { ... }` makes Caddy attach an SNI matcher to the TLS connection
+`https://<public-ip>:443 { ... }` makes Caddy attach an SNI matcher to the TLS connection
 policy *and* add an empty catch-all policy with **no client authentication**. Clients reaching a
 bare IP send no SNI at all (RFC 6066 forbids IP literals there), so they miss the matched policy
 and land on the unauthenticated one — a request with no certificate gets a 200. Use a hostless
@@ -176,7 +176,7 @@ device_keys.py revoke <device>                       # one device, instantly
 sudo rm /etc/systemd/system/archie-backend.service.d/public-access.conf
 sudo systemctl daemon-reload && sudo systemctl restart archie-backend
 sudo systemctl stop caddy
-aws lightsail close-instance-public-ports --instance-name archie-server-1 \
+aws lightsail close-instance-public-ports --instance-name <instance> \
   --port-info fromPort=443,toPort=443,protocol=TCP
 ```
 
@@ -230,6 +230,10 @@ this repository is public. They live in the private context repo.
 
 `TrustStore` tries system trust, then Archie's CA, then the existing TOFU pin. Purely additive —
 a publicly valid certificate still validates the normal way. They live in the private context repo.
+
+> Addresses are written as placeholders here because this repository is public. The real public
+> IP, tailnet address and instance name for Rodrigo's deployment are in the private note
+> `deployment/archie_cloud_server.md`, and in the `/server-management` skill.
 
 ## See also
 
