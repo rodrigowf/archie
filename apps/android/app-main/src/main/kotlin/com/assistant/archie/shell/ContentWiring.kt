@@ -17,6 +17,7 @@ import com.assistant.archie.graph.MainAppGraph
 import com.assistant.core.data.ConnectionStatus
 import com.assistant.core.markdown.InternalLinks
 import com.assistant.core.model.DeviceSettings
+import com.assistant.core.network.ArchieTrust
 import com.assistant.core.network.UrlScheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -53,7 +54,12 @@ fun visualsDepsOf(graph: MainAppGraph, context: Context): VisualsDeps = synchron
             repository = graph.visuals,
             cast = cast,
             pool = WebViewPool(app),
-            trust = WebTrust(serverUrl = { graph.serverUrl() }, pinFor = graph.settings::pinFor),
+            trust = WebTrust(
+                serverUrl = { graph.serverUrl() },
+                pinFor = graph.settings::pinFor,
+                archieCa = { ArchieTrust.caCertificates(graph.application) },
+                clientIdentity = { ArchieTrust.identity(graph.application) },
+            ),
             debug = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0,
             content = graph.content,
         )

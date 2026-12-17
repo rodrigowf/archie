@@ -44,6 +44,52 @@ object ArchieTrust {
         clientKeyManagers = loadIdentity(context),
     )
 
+    /**
+     * Archie's CA certificates, for callers outside the OkHttp stack.
+     *
+     * `WebView` has its own network stack and consults the **system** trust store, so it neither
+     * trusts this CA nor presents the client certificate no matter what [TrustStore] does. The
+     * visuals WebView therefore validates the server itself (`WebTrust.allowsCertificate`) and
+     * answers the certificate request with [identity].
+     */
+    fun caCertificates(context: Context): List<java.security.cert.X509Certificate> = synchronized(this) {
+        cachedCa ?: run {
+            val id = context.resources.getIdentifier(
+                ArchiePki.CA_PEM_RESOURCE, "raw", context.packageName
+            )
+            val certs = if (id == 0) emptyList() else try {
+                ArchiePki.certificatesFrom(context.resources.openRawResource(id).use { it.readBytes() })
+            } catch (e: Exception) {
+                Log.w(TAG, "could not parse Archie's CA", e)
+                emptyList()
+            }
+            cachedCa = certs
+            certs
+        }
+    }
+
+    /** This device's client certificate and private key, or null if none is installed. */
+    fun identity(context: Context): Pair<java.security.PrivateKey, Array<java.security.cert.X509Certificate>>? =
+        synchronized(this) {
+            if (identityLoaded) return cachedIdentity
+            identityLoaded = true
+            cachedIdentity = try {
+                importStaged(context)
+                val bundle = File(context.filesDir, BUNDLE)
+                val pass = File(context.filesDir, PASSPHRASE)
+                if (!bundle.exists() || !pass.exists()) null
+                else ArchiePki.identityFrom(bundle.readBytes(), pass.readText().trim().toCharArray())
+            } catch (e: Exception) {
+                Log.w(TAG, "could not load the device identity for WebView", e)
+                null
+            }
+            cachedIdentity
+        }
+
+    private var cachedCa: List<java.security.cert.X509Certificate>? = null
+    private var cachedIdentity: Pair<java.security.PrivateKey, Array<java.security.cert.X509Certificate>>? = null
+    private var identityLoaded = false
+
     /** Archie's CA from `res/raw/archie_ca.pem`, or null if it could not be read. */
     private fun loadCa(context: Context) = try {
         val id = context.resources.getIdentifier(

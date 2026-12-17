@@ -18,6 +18,7 @@ import com.assistant.archie.tv.theme.TvFormat
 import com.assistant.archie.tv.visuals.VisualsSeen
 import com.assistant.archie.tv.voice.VoiceChip
 import com.assistant.core.data.ConnectionStatus
+import com.assistant.core.network.ArchieTrust
 import com.assistant.core.network.ApiResult
 import com.assistant.core.network.UrlScheme
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,12 @@ class TvControl(private val graph: TvAppGraph) : TvCommandEnv {
 
     /** The Viewer's WebView (spec 15 §6.2: one WebView max, freed when the Viewer closes). */
     val webPool: WebViewPool by lazy { WebViewPool(app, maxEntries = 1) }
-    val webTrust = WebTrust(serverUrl = graph::currentServerUrl, pinFor = graph.settings::pinFor)
+    val webTrust = WebTrust(
+        serverUrl = graph::currentServerUrl,
+        pinFor = graph.settings::pinFor,
+        archieCa = { ArchieTrust.caCertificates(graph.application) },
+        clientIdentity = { ArchieTrust.identity(graph.application) },
+    )
     val debugWeb: Boolean get() = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     val visualsSeen = VisualsSeen()

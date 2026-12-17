@@ -13,6 +13,7 @@ import android.webkit.ConsoleMessage
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ClientCertRequest
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -26,6 +27,7 @@ import androidx.webkit.WebViewFeature
 import com.assistant.core.network.CertificateInfo
 import com.assistant.core.network.UrlScheme
 import java.io.ByteArrayInputStream
+import java.security.PrivateKey
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 
@@ -37,6 +39,15 @@ import java.security.cert.X509Certificate
 class WebTrust(
     private val serverUrl: () -> String,
     private val pinFor: (hostPort: String) -> String?,
+    /**
+     * Archie's private CA, when the app bundles one. The WebView has its own network stack and
+     * consults the **system** trust store, so a certificate from our CA is rejected there even
+     * though `TrustStore` accepts it everywhere else — which is exactly how the TV failed to
+     * open a visualization once the server moved behind the private CA.
+     */
+    private val archieCa: () -> List<X509Certificate> = { emptyList() },
+    /** This device's client certificate, for servers that ask for one (mutual TLS). */
+    private val clientIdentity: () -> Pair<PrivateKey, Array<X509Certificate>>? = { null },
 ) {
     /** `http(s)://host[:port]` of the server, no trailing slash. */
     fun origin(): String = UrlScheme.httpBase(serverUrl())
@@ -60,9 +71,26 @@ class WebTrust(
         if (leaf == null) return false
         val server = serverUrl()
         if (!UrlScheme.isSecure(server) || !isSameOrigin(url)) return false
+        if (issuedByArchieCa(leaf)) return true
         val pin = pinFor(UrlScheme.hostPort(server)) ?: return false
         return CertificateInfo.spkiSha256(leaf) == pin
     }
+
+    /** Signed by Archie's CA and currently valid. The CA issues leaves only, so one hop is the chain. */
+    private fun issuedByArchieCa(leaf: X509Certificate): Boolean = archieCa().any { ca ->
+        try {
+            leaf.verify(ca.publicKey)
+            leaf.checkValidity()
+            ca.checkValidity()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Key and chain to answer a server's certificate request with, or null to decline. */
+    fun identityFor(url: String): Pair<PrivateKey, Array<X509Certificate>>? =
+        if (isSameOrigin(url)) clientIdentity() else null
 
     private fun effectivePort(u: Uri): Int = when {
         u.port != -1 -> u.port
@@ -189,6 +217,16 @@ class ArchieWebViewClient(
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (request.isForMainFrame) listener()?.onMainFrameError(request.url.toString(), error.description?.toString() ?: "Error ${error.errorCode}", false)
+    }
+
+    /**
+     * Mutual TLS. Without this the WebView declines by default and the handshake fails, so the
+     * page never loads from a server configured `require_and_verify` — see
+     * `docs/infrastructure/public-access.md`.
+     */
+    override fun onReceivedClientCertRequest(view: WebView, request: ClientCertRequest) {
+        val identity = trust.identityFor(view.url ?: trust.origin())
+        if (identity == null) request.cancel() else request.proceed(identity.first, identity.second)
     }
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {

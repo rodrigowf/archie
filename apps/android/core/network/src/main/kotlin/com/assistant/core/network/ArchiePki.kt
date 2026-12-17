@@ -68,6 +68,35 @@ object ArchiePki {
         return kmf.keyManagers
     }
 
+    /** Every certificate in a PEM. */
+    fun certificatesFrom(pem: ByteArray): List<X509Certificate> =
+        ByteArrayInputStream(pem).use { input ->
+            CertificateFactory.getInstance("X.509").generateCertificates(input)
+                .filterIsInstance<X509Certificate>()
+        }
+
+    /**
+     * The private key and chain inside [bundle], for callers that cannot use a [KeyManager].
+     *
+     * `WebView` is the reason this exists: it has its own network stack and answers a server's
+     * certificate request through `onReceivedClientCertRequest`, which wants the key and chain
+     * directly rather than an `SSLContext`.
+     */
+    fun identityFrom(
+        bundle: ByteArray,
+        password: CharArray,
+    ): Pair<java.security.PrivateKey, Array<X509Certificate>>? {
+        val store = KeyStore.getInstance("PKCS12")
+        ByteArrayInputStream(bundle).use { store.load(it, password) }
+        val alias = store.aliases().toList().firstOrNull { store.isKeyEntry(it) } ?: return null
+        val key = store.getKey(alias, password) as? java.security.PrivateKey ?: return null
+        val chain = store.getCertificateChain(alias)
+            ?.filterIsInstance<X509Certificate>()
+            ?.toTypedArray()
+            ?: return null
+        return key to chain
+    }
+
     /** Subject common name of the first certificate in [bundle] — for showing which device this is. */
     fun identityName(bundle: ByteArray, password: CharArray): String? {
         val store = KeyStore.getInstance("PKCS12")
