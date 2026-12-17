@@ -216,3 +216,30 @@ Commit hashes are in the public repo unless they refer to the private context re
   `turn/started` on a child thread) into the ordinary `subagent_started` resume, and a disk-only row
   whose outcome is unknown now reads `stopped` rather than `running` (only the live registry, which is
   per process, can prove an agent runs). Web + Android + two shared fixtures.
+
+## 2026-12 — Off the LAN
+
+- **12-11** — **The 24/7 server moved to the cloud.** The Jetson's ethernet connector broke, so the
+  server became an AWS Lightsail VM in São Paulo, reached only over the tailnet with a single
+  inbound firewall rule (UDP 41641 for WireGuard). The install path matches the laptop
+  (`~/assistant`) so sessions resume across machines.
+  [infrastructure/cloud-server.md](../infrastructure/cloud-server.md).
+- **12-17** — **A second door, for devices too old for Tailscale.** The iPad mini 2 (iOS 12) and
+  the Galaxy A300M (Android 5) cannot run a Tailscale client, and had been offline since the move.
+  Rather than put a bridge on the house LAN — which would not have helped away from home — the
+  server grew a public door on a static IP, gated by **mutual TLS against Archie's own CA**. A
+  private CA removed the need for a domain, DNS, ACME and port 80 in one move, and solved the
+  deeper problem that Android 5's trust store predates every current root. The same day the
+  laptop, the phone and the Fire TV moved onto it too.
+  [infrastructure/public-access.md](../infrastructure/public-access.md).
+
+  The work was mostly *discovering that each client has more than one networking stack*, and that
+  only the first inherits whatever credentials you configure. WebKit will not present a client
+  certificate on a WebSocket (it opens a separate HTTP/1.1 connection), so the iPad needs a second
+  port where the enrolment cookie authenticates that half. An Android `WebView` consults the system
+  trust store and ignores the app's `TrustStore` entirely — and `onReceivedSslError` + `proceed()`
+  covers only the main frame, so a visualization loaded its HTML and then failed every texture
+  until the CA was declared in `network_security_config`. Caddy contributed two silent failures of
+  its own: a site address with a host in it adds an unauthenticated catch-all TLS policy that
+  no-SNI clients land on, disabling mutual TLS entirely; and `header_up -X` is applied *after*
+  `header_up X value`, so deleting a header you also set leaves the backend with nothing.
