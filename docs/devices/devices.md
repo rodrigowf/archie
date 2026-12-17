@@ -31,12 +31,12 @@ exposed to the public internet. This page is the single table of what runs where
 deployment; machine-level detail for the computers is in
 [topology.md](../infrastructure/topology.md) and [cloud-server.md](../infrastructure/cloud-server.md).
 
-> **The move off the LAN changed what each device can reach.** A client must be a tailnet node to
-> talk to the server. The laptop and the POCO already are; the Fire TV can be (Android 11). The
-> **iPad mini 2 (iOS 12) and the A300M (Android 5) cannot run Tailscale at all** and are offline
-> until a LAN bridge exists — see the access-model section of
-> [cloud-server.md](../infrastructure/cloud-server.md). The LAN addresses below remain correct for
-> adb and for device-to-device traffic.
+> **The move off the LAN changed what each device can reach.** A client reaches the server either
+> as a tailnet node or through the mutual-TLS door on the public IP. The laptop, the POCO and the
+> Fire TV are tailnet nodes. The **iPad mini 2 (iOS 12) and the A300M (Android 5) cannot run
+> Tailscale at all** (it needs iOS 15 / Android 8) and use the second door instead, each with its
+> own client certificate — see [public-access.md](../infrastructure/public-access.md). The LAN
+> addresses below remain correct for adb and for device-to-device traffic.
 
 | Device | Role | OS | LAN address | Runs | Reached by | Skill |
 |---|---|---|---|---|---|---|
@@ -45,7 +45,7 @@ deployment; machine-level detail for the computers is in
 | **Laptop** | Development, builds (web dists, APKs), heavier workloads; Chrome host for browser control | Linux | `192.168.0.230` (static) | Same repo at `~/assistant`; local backend on 8765 when needed; `browser_daemon.py` on 127.0.0.1:8766 | local; `ssh rodrigo@192.168.0.230` | `/debug-app`, `/android-dev`, `/browser-control` |
 | **Samsung Galaxy A300M** (SM-A300M) | Dedicated always-on voice terminal ("Archie lite") in the living room | Android 5.0.2 (API 21), 888 MB RAM | `192.168.0.225` (static) | Lite app `com.assistant.peripheral` ([android.md](../clients/android.md)) + companion `com.assistant.device` ([android-device.md](../clients/android-device.md)) | adb USB serial `06e4f224` or WiFi `192.168.0.225:5555` | `/android-dev` |
 | **POCO X7 Pro** | Rodrigo's personal phone: Archie on the go | Android 15 / HyperOS 2 | DHCP | Main app `com.assistant.archie`; the old `com.assistant.peripheral` v1.0.9 still installed (wake word off) | adb USB serial `HAOF4P8XLJ9DQCPJ` | `/android-dev` |
-| **iPad mini 2** | Stationary visual peripheral: watch sessions and the orchestrator, chat. **Offline since the server left the LAN** — cannot run Tailscale (iOS 12) | iOS 12 / Safari 12 | DHCP | Web compat build ([web.md](../clients/web.md)) | was `http://192.168.0.200/compat/`; needs a LAN bridge | — |
+| **iPad mini 2** | Stationary visual peripheral: watch sessions and the orchestrator, chat. Cannot run Tailscale (iOS 12), so it uses the mutual-TLS door ([public-access.md](../infrastructure/public-access.md)) with a client certificate installed as an iOS profile | iOS 12 / Safari 12 | DHCP | Web compat build ([web.md](../clients/web.md)) | `https://<server public IP>/compat/` | — |
 | **Fire TV Stick** (AFTKM) | Large-screen display: visualizations, web pages, media apps | Fire OS (Android 11) | `192.168.0.192` (DHCP, may change; found by MAC — was `.16` before 2026-10-27) | TvServerHub launcher `com.example.tvserverhub` ([fire-tv.md](fire-tv.md)) | adb `192.168.0.192:5555` | `/connect-tv`, `/tv-remote`, `/tv-dev`, `/create-viz` |
 | **iPhone 11** | Media capture; photo library served over the LAN | iOS (latest) | DHCP (last seen `192.168.0.34`) | Pythonista 3 photo server on port 3691 ([photo-servers.md](photo-servers.md)) | `http://<iphone-ip>:3691` | `/iphone-photos` |
 

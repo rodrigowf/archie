@@ -4,7 +4,7 @@ category: archie/infrastructure
 tags: [cloud, server, lightsail, aws, tailscale, systemd, tailnet, firewall, 24-7]
 created: 2026-12-14
 modified: 2026-12-14
-summary: The cloud VM that runs Archie 24/7 — why it replaced the Jetson, what runs on it, and the tailnet-only access model.
+summary: The cloud VM that runs Archie 24/7 — why it replaced the Jetson, what runs on it, and how it is reached.
 source: curated (from the 2026-12-11/12 migration; verified against the running server 2026-12-14)
 references:
   - topology.md
@@ -62,18 +62,25 @@ A 2 vCPU / 8 GB VM with ~160 GB of disk is comfortable for one user. What consum
 Pick a region close to the user: the backend sits in the path for the WebSocket voice relay and
 for every UI request, so latency is felt directly.
 
-## Access model: tailnet only
+## Access model: the tailnet door
 
-**Nothing is exposed to the public internet.** The access design is:
+The tailnet is the primary and preferred way in, and the only one most devices use. Since
+2026-12-17 there is a **second door on the public IP** for devices too old to run Tailscale,
+gated by mutual TLS — see [public-access.md](public-access.md). The two are independent: the
+tailnet path below is untouched by it, and nothing here changes for the phone, TV or laptop.
+
+The tailnet design is:
 
 1. The backend binds `127.0.0.1` only.
 2. `tailscale serve` terminates TLS on the tailnet interface and proxies to the backend:
    `tailscale serve --bg https / http://127.0.0.1:8765`, published at
    `https://archie-server.<tailnet>.ts.net`. This yields a **real, publicly-trusted certificate**,
    replacing the Jetson's self-signed one and its browser warnings.
-3. The cloud firewall allows exactly one inbound rule: **UDP 41641** for WireGuard direct
-   connections. TCP 22, 80 and 443 are closed. Tailscale still works without even that rule (it
-   falls back to DERP relays), but allowing it keeps connections direct.
+3. The cloud firewall allows **UDP 41641** for WireGuard direct connections. Tailscale still
+   works without even that rule (it falls back to DERP relays), but allowing it keeps
+   connections direct. TCP 22 and 80 are closed. TCP 443 is open *only* because of the
+   mutual-TLS door in [public-access.md](public-access.md); before that it was closed too, and
+   closing it again is one `aws lightsail close-instance-public-ports` call.
 4. SSH goes over the tailnet address with a key; `sshd` is key-only
    (`passwordauthentication no`). Closing public TCP 22 does not affect this — tailnet traffic
    arrives inside the WireGuard tunnel, not through the public interface.
@@ -102,11 +109,16 @@ suits a single-user system. The browser-origin guard in `backend/api/guard.py` a
 
 Tailscale's clients require Android 8+ / iOS 15+. Older peripherals (the reference deployment's
 iPad mini 2 on iOS 12 and the Galaxy A300M on Android 5) therefore **cannot reach a tailnet-only
-server directly**. The options are, in order of preference:
+server directly**. The options are:
 
-1. An always-on LAN box (a Pi, a mini PC) running `tailscaled` plus a reverse proxy at the address
-   those devices already point at. They need no changes at all.
-2. Retire them.
+1. **A second door on the public IP, gated by mutual TLS** — what this deployment chose, on
+   2026-12-17. A private CA issues one client certificate per device; Caddy requires and verifies
+   it, so anyone without one fails the TLS handshake. Full design, and the traps:
+   [public-access.md](public-access.md). It also works away from home, which the LAN options
+   below do not.
+2. An always-on LAN box (a Pi, a mini PC) running `tailscaled` plus a reverse proxy at the address
+   those devices already point at. They need no changes at all, but it only helps on the LAN.
+3. Retire them.
 
 A microcontroller (ESP8266/ESP32-class) is **not** a substitute: it cannot terminate TLS or proxy
 real traffic. Neither is a spare Android phone — the Android Tailscale client cannot advertise

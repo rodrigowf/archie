@@ -1,0 +1,201 @@
+# The public door: reaching Archie without Tailscale
+
+Archie's 24/7 server is normally reached over the tailnet ([cloud-server](cloud-server.md)).
+Two devices cannot do that, and have been offline since the server left the house LAN:
+
+| Device | Why it cannot use Tailscale |
+|---|---|
+| iPad mini 2 | Tailscale needs iOS 15; the iPad is on iOS 12 |
+| Galaxy A300M | Tailscale needs Android 8; the A300M is on Android 5.0.2 |
+
+This page describes the second way in, built for them — a door straight off the internet,
+where the credential is a **client certificate** issued by Archie's own CA.
+
+> **Read this before using it.** The API has no login. As `backend/api/guard.py` puts it,
+> anyone who can reach it can already run commands through an agent session. On the tailnet
+> that is fine, because reachability *is* the authorisation. Exposing the same backend to the
+> internet means one credential stands between the world and a shell on the box, with the
+> stored API keys inside it. Everything below exists to make that credential hard to obtain
+> and instant to revoke. A valid device is **not** restricted to a subset of the API: it
+> reaches `/api/env` and `/api/accounts` like any tailnet client.
+
+## Shape
+
+```
+Internet ──► 52.67.97.210:443 ──► Caddy  (bound to the ens5 address ONLY)
+                                    │ require_and_verify against Archie's CA
+                                    │ stamps X-Archie-Public and the cert fingerprint
+                                    ▼
+                                 127.0.0.1:8765  (the one backend)
+                                    ▲
+Tailnet  ──► 100.86.231.32:443 ──► tailscaled `serve`   ← untouched
+```
+
+Two doors, one backend process. Both proxies connect from loopback, so the socket's peer
+address distinguishes nothing; the discriminator is a header **only Caddy can set**. Because
+Caddy is the sole listener on the public port, "this came from the internet" is a fact about
+which door the request walked through rather than an inference from client-controlled data.
+
+`tailscaled` binds 443 on `tailscale0` only, so Caddy taking 443 on `ens5` does not collide
+and changes nothing for existing clients.
+
+## Why a private CA instead of Let's Encrypt
+
+There is no domain name. Public CAs issue for names, so a bare IP would need either a
+registered domain or Let's Encrypt's short-lived IP certificates — the latter being a
+certificate shape that iOS 12 and Android 5 have never seen. Running our own CA removes the
+problem rather than working around it:
+
+- **No domain, no DNS, no ACME, and port 80 stays shut.**
+- **Ten-year certificates** instead of a 90-day renewal treadmill.
+- **The Android 5 trust problem disappears.** Let's Encrypt chains to ISRG Root X1, which
+  reached Android only in 7.1.1 — the A300M would never trust it. The question becomes
+  "does it trust *our* CA", and it does, because the app ships it.
+- **Nothing is published.** A publicly issued certificate appears in Certificate Transparency
+  logs within minutes and the endpoint becomes permanently enumerable. A private CA publishes
+  nothing.
+
+The cost is that only provisioned devices can connect at all — which is the intended access
+model, not a regression.
+
+**If a domain is ever added**, it is additive: point an A record at the same IP and have Caddy
+serve a publicly-issued certificate alongside the private one. Nothing already provisioned
+changes.
+
+## The credential
+
+`shared/scripts/archie_pki.py` is the CA. It issues the server certificate and one client
+certificate per device; `shared/scripts/device_keys.py` lists and revokes them.
+
+```
+archie_pki.py init-ca                              # once
+archie_pki.py server --ip <public-ip> --ip <nic-ip>
+archie_pki.py device ipad-mini-2                   # prints the .p12 and its passphrase
+archie_pki.py export-caddy                         # copy CA + server cert into /etc/caddy
+device_keys.py list | revoke <name>
+```
+
+Everything lives in `context/secrets/pki/` — inside the **private** context repo, so the CA key
+is versioned and mirrored to the laptop. That is deliberate: losing it means re-provisioning
+every device. The trade-off is that access to that repo is equivalent to being able to mint new
+device certificates.
+
+### Compatibility choices that are not accidental
+
+These three are the difference between "works" and "fails with an unhelpful error" on 2014
+hardware:
+
+- **RSA, not ECDSA.** Both devices handle P-256 in principle, but RSA 2048 is the path every
+  old TLS stack is best tested on, and nothing here is performance-sensitive.
+- **The IP goes in `subjectAltName`**, never only in the CN. Host matching has ignored the CN
+  for over a decade.
+- **Legacy PKCS#12 encryption** (`pbeWithSHA1And3-KeyTripleDES-CBC`, SHA-1 MAC) for the `.p12`
+  bundles. Modern tooling defaults to AES-256 + PBKDF2-SHA256, which iOS 12 and Android 5
+  simply cannot open.
+
+Server-certificate lifetime defaults to ten years. Apple caps TLS server certificates at 825
+days, but that applies to iOS 13+/macOS 10.15+; the iPad here is iOS 12 and the Android clients
+do not enforce a cap. Re-issue with `--days 398` if a modern Apple device ever needs to connect.
+
+## Enforcement, in two layers
+
+**Caddy decides whether you may speak HTTP at all.** `client_auth require_and_verify` means a
+client without a certificate signed by our CA fails the TLS handshake:
+
+```
+no client certificate   → tlsv13 alert certificate required   (never reaches HTTP)
+with client certificate → the request is proxied
+```
+
+There is no login page to discover, nothing to brute-force, and no 401 to probe.
+
+**`backend/api/public_gate.py` decides which device you are.** Caddy passes the verified
+certificate's SHA-256 fingerprint; the gate matches it against `context/secrets/devices.json`
+and refuses anything revoked or unknown. The registry is re-read whenever its mtime changes, so
+**revocation takes effect on the next request** — no Caddy reload, no restart, no cache.
+
+Splitting it this way is why revocation is instant: Caddy only ever enforces "signed by our CA",
+which never changes.
+
+The gate is dormant unless `ARCHIE_PUBLIC_ACCESS=1`, set by a systemd drop-in on the server
+rather than in `context/.env` (which is shared with the laptop, where there is no Caddy).
+While dormant, a request *carrying* the marker is refused rather than waved through — with no
+public listener, that header can only be a forgery.
+
+## Enrolment: the fallback credential
+
+Some clients cannot present a client certificate cleanly. For those,
+`backend/api/routes/public.py` offers a per-device bearer token obtained through a one-shot
+code (`device_keys.py new-code <device>`), redeemed by opening `https://<ip>/enroll#<code>` and
+stored as a long-lived `HttpOnly; Secure; SameSite=Lax` cookie.
+
+The design point is that **the thing which travels is nearly worthless**. The token is
+unguessable, so the realistic risk is it leaking while being moved onto a device. So the token
+is never moved — a code is, and that code is twelve characters (typed on an on-screen
+keyboard), single-use, and dead in fifteen minutes. A code found later in a chat log is useless.
+
+It is also *tamper-evident*: if someone redeems your code first, **your own enrolment fails**
+and you know immediately. A long-lived shared secret would have been used silently.
+
+The code arrives in the URL **fragment**, which browsers never transmit, keeping it out of
+access logs and `Referer`. `HttpOnly` also stops Safari's ITP capping the cookie to seven days.
+
+## Two Caddy behaviours that silently break this
+
+Both were found by testing, not by reading the config. Re-check them after any Caddyfile edit.
+
+**1. A site address with a host disables mTLS for IP clients.** Writing
+`https://52.67.97.210:443 { ... }` makes Caddy attach an SNI matcher to the TLS connection
+policy *and* add an empty catch-all policy with **no client authentication**. Clients reaching a
+bare IP send no SNI at all (RFC 6066 forbids IP literals there), so they miss the matched policy
+and land on the unauthenticated one — a request with no certificate gets a 200. Use a hostless
+`:443` address so there is exactly one policy covering every connection:
+
+```bash
+caddy adapt --config /etc/caddy/Caddyfile | jq '..|.tls_connection_policies?|values'
+# every entry must carry client_authentication
+```
+
+Related: client auth also switches on strict SNI-Host enforcement, which answers 421
+Misdirected Request to every no-SNI client. `strict_sni_host insecure_off` is correct here —
+it guards against a client authorised for one host reusing a coalesced connection for another,
+and this server has exactly one host and one client-auth policy.
+
+**2. `header_up -X` is applied *after* `header_up X value`.** Deleting a header you also set
+leaves the backend receiving nothing. A bare `header_up` is already a *set* and replaces
+whatever the client sent, so the deletion is not merely redundant — it destroys the stamp.
+
+Also note `admin off` means **`systemctl reload caddy` always fails**; restart instead.
+
+## Switching it off
+
+Any one of these closes the door, in increasing order of bluntness:
+
+```bash
+device_keys.py revoke <device>                       # one device, instantly
+sudo rm /etc/systemd/system/archie-backend.service.d/public-access.conf
+sudo systemctl daemon-reload && sudo systemctl restart archie-backend
+sudo systemctl stop caddy
+aws lightsail close-instance-public-ports --instance-name archie-server-1 \
+  --port-info fromPort=443,toPort=443,protocol=TCP
+```
+
+The tailnet path is never touched by any of them, so none can lock you out of the box.
+
+## Clients
+
+`apps/android/core/network/ArchiePki.kt` builds the two pieces a client needs: an extra trust
+anchor from the CA certificate (shipped in `res/raw/archie_ca.pem`) and key managers from a
+PKCS#12 bundle. `TrustStore` composes them — system trust, then Archie's CA, then the existing
+TOFU pin — so the change is purely additive and servers reached over the tailnet behave
+exactly as before. All three apps share it, so moving the phone and TV onto this door later is
+configuration rather than new code.
+
+Client bundles are **never** committed here: they contain a device private key and this
+repository is public. They live in the private context repo.
+
+## See also
+
+- [cloud-server](cloud-server.md) — the box, the tailnet door, what runs on it
+- [topology](topology.md) — laptop and server
+- [context-sync](context-sync.md) — how `context/`, including the CA, reaches the laptop
