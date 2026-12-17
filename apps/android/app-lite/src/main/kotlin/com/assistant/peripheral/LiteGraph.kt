@@ -9,7 +9,7 @@ import com.assistant.core.network.DiscoveredServer
 import com.assistant.core.network.HttpStack
 import com.assistant.core.network.NetworkMonitor
 import com.assistant.core.network.ServerDiscovery
-import com.assistant.core.network.TrustStore
+import com.assistant.core.network.ArchieTrust
 import com.assistant.core.network.UrlScheme
 import com.assistant.core.session.SettingsPinStore
 import com.assistant.core.voice.ports.SessionPhase
@@ -39,7 +39,7 @@ class LiteGraph(private val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val settings: SettingsStore = SettingsStore.create(app)
     val http = HttpStack(
-        trustStore = TrustStore(SettingsPinStore(settings, scope)),
+        trustStore = ArchieTrust.create(app, SettingsPinStore(settings, scope)),
         base = DebugHooks.okHttpBase(),
     )
     val lastExchange = LastExchangeSink()

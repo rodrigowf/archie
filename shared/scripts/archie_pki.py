@@ -303,6 +303,98 @@ def cmd_device(args: argparse.Namespace) -> int:
     return 0
 
 
+_PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" \
+"http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key><string>com.apple.security.root</string>
+      <key>PayloadIdentifier</key><string>io.archie.ca</string>
+      <key>PayloadUUID</key><string>{ca_uuid}</string>
+      <key>PayloadVersion</key><integer>1</integer>
+      <key>PayloadDisplayName</key><string>Archie Root CA</string>
+      <key>PayloadDescription</key><string>Lets this device verify Archie's server.</string>
+      <key>PayloadCertificateFileName</key><string>archie-ca.cer</string>
+      <key>PayloadContent</key>
+      <data>{ca_b64}</data>
+    </dict>
+    <dict>
+      <key>PayloadType</key><string>com.apple.security.pkcs12</string>
+      <key>PayloadIdentifier</key><string>io.archie.identity.{name}</string>
+      <key>PayloadUUID</key><string>{id_uuid}</string>
+      <key>PayloadVersion</key><integer>1</integer>
+      <key>PayloadDisplayName</key><string>Archie device certificate ({name})</string>
+      <key>PayloadDescription</key><string>Identifies this device to Archie.</string>
+      <key>PayloadCertificateFileName</key><string>{name}.p12</string>
+      <key>Password</key><string>{passphrase}</string>
+      <key>PayloadContent</key>
+      <data>{p12_b64}</data>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key><string>Archie — {name}</string>
+  <key>PayloadIdentifier</key><string>io.archie.profile.{name}</string>
+  <key>PayloadDescription</key><string>Archie's CA and this device's certificate.</string>
+  <key>PayloadOrganization</key><string>Archie</string>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadUUID</key><string>{profile_uuid}</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadRemovalDisallowed</key><false/>
+</dict>
+</plist>
+"""
+
+
+def cmd_ios_profile(args: argparse.Namespace) -> int:
+    """Bundle the CA and a device's identity into one installable `.mobileconfig`.
+
+    iOS has no way to import a bare `.p12` for Safari to use as a TLS client identity —
+    it has to arrive in a configuration profile. This builds one containing both payloads,
+    so installing it is a single tap.
+    """
+    import base64
+    import uuid
+
+    p12_path = DEVICES_DIR / f"{args.name}.p12"
+    if not p12_path.exists():
+        sys.exit(f"No bundle for {args.name!r} — run:  archie_pki.py device {args.name}")
+    if not CA_CRT.exists():
+        sys.exit("No CA yet — run:  archie_pki.py init-ca")
+
+    # The root payload wants DER, not PEM.
+    ca_der = x509.load_pem_x509_certificate(CA_CRT.read_bytes()).public_bytes(
+        serialization.Encoding.DER
+    )
+
+    def chunk(raw: bytes) -> str:
+        b64 = base64.b64encode(raw).decode()
+        return "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+
+    out = PKI / "devices" / f"{args.name}.mobileconfig"
+    out.write_text(_PROFILE.format(
+        name=args.name,
+        passphrase=args.password,
+        ca_b64=chunk(ca_der),
+        p12_b64=chunk(p12_path.read_bytes()),
+        ca_uuid=uuid.uuid4(),
+        id_uuid=uuid.uuid4(),
+        profile_uuid=uuid.uuid4(),
+    ))
+    out.chmod(0o600)
+
+    print(f"Profile          {out}")
+    print("\nThe profile embeds the PKCS#12 passphrase, so it is as sensitive as the")
+    print("bundle itself. Get it onto the device over something you trust, then:")
+    print("\n  1. open it in Safari and install it (Settings will prompt)")
+    print("  2. Settings → General → About → Certificate Trust Settings")
+    print("     → enable full trust for 'Archie Root CA'")
+    print("\nStep 2 is not optional: iOS does not fully trust a root from a")
+    print("manually-installed profile until you flip that switch.")
+    return 0
+
+
 def cmd_export_caddy(args: argparse.Namespace) -> int:
     """Copy what Caddy needs out of the private repo into /etc/caddy."""
     dest = Path(args.dest)
@@ -342,6 +434,11 @@ def main() -> int:
     p.add_argument("--days", type=int, default=DEVICE_DAYS)
     p.add_argument("--password", help="PKCS#12 passphrase (default: random, printed)")
     p.set_defaults(fn=cmd_device)
+
+    p = sub.add_parser("ios-profile", help="build an installable .mobileconfig for an iOS device")
+    p.add_argument("name")
+    p.add_argument("--password", required=True, help="the PKCS#12 passphrase printed by `device`")
+    p.set_defaults(fn=cmd_ios_profile)
 
     p = sub.add_parser("export-caddy", help="copy CA + server cert/key to /etc/caddy")
     p.add_argument("--dest", default="/etc/caddy")

@@ -182,17 +182,54 @@ aws lightsail close-instance-public-ports --instance-name archie-server-1 \
 
 The tailnet path is never touched by any of them, so none can lock you out of the box.
 
-## Clients
+## Provisioning a device
 
-`apps/android/core/network/ArchiePki.kt` builds the two pieces a client needs: an extra trust
-anchor from the CA certificate (shipped in `res/raw/archie_ca.pem`) and key managers from a
-PKCS#12 bundle. `TrustStore` composes them — system trust, then Archie's CA, then the existing
-TOFU pin — so the change is purely additive and servers reached over the tailnet behave
-exactly as before. All three apps share it, so moving the phone and TV onto this door later is
-configuration rather than new code.
+```
+archie_pki.py device <name>                       # issues the cert, prints the .p12 passphrase
+archie_pki.py ios-profile <name> --password <...> # iOS only: wraps CA + identity in one profile
+```
 
-Client bundles are **never** committed here: they contain a device private key and this
-repository is public. They live in the private context repo.
+### iOS
+
+iOS cannot import a bare `.p12` as a TLS client identity for Safari — it has to arrive inside a
+configuration profile, which is what `ios-profile` builds. Install it, then:
+
+> **Settings → General → About → Certificate Trust Settings → enable full trust for "Archie Root
+> CA".** This is not optional. iOS does not fully trust a root that came from a manually
+> installed profile until that switch is flipped, and the failure mode without it looks like an
+> ordinary certificate error.
+
+The profile embeds the PKCS#12 passphrase, so it is exactly as sensitive as the bundle. Move it
+over something trusted.
+
+### Android
+
+`core/network/ArchieTrust.kt` assembles the whole thing: the CA anchor from
+`res/raw/archie_ca.pem`, plus key managers from this device's bundle if one is installed. All
+three apps call `ArchieTrust.create(app, pins)`, so moving the phone and TV onto this door later
+is configuration rather than new code. Both additions are optional and silent — an app with no
+bundle behaves exactly as before, which is what keeps the tailnet clients untouched.
+
+The bundle goes in app-private storage, staged through Downloads because `adb push` cannot write
+to `filesDir` without `run-as`:
+
+```bash
+adb push <name>.p12  /sdcard/Download/archie-device.p12
+adb push <name>.pass /sdcard/Download/archie-device.pass
+# next launch moves both into filesDir and deletes the staged copies
+```
+
+A passphrase *file* rather than a settings field is deliberate: the A300M runs unattended with
+nobody typing into it, and the file sits in the same app-private storage as the private key it
+unlocks.
+
+Client bundles are **never** committed to this repository: they contain a device private key and
+this repository is public. They live in the private context repo.
+
+### Trust order
+
+`TrustStore` tries system trust, then Archie's CA, then the existing TOFU pin. Purely additive —
+a publicly valid certificate still validates the normal way. They live in the private context repo.
 
 ## See also
 

@@ -28,7 +28,7 @@ import com.assistant.core.network.RestCaller
 import com.assistant.core.network.SocketState
 import com.assistant.core.network.ServerDiscovery
 import com.assistant.core.network.SocketClient
-import com.assistant.core.network.TrustStore
+import com.assistant.core.network.ArchieTrust
 import com.assistant.core.network.UploadClient
 import com.assistant.core.protocol.ServerFrame
 import com.assistant.core.session.ArchiePoolApi
@@ -101,7 +101,7 @@ class MainAppGraph(
 
     private val serverUrl: () -> String = { settings.settings.value?.serverUrl ?: DeviceSettings.DEFAULT_SERVER_URL }
 
-    val http = HttpStack(TrustStore(SettingsPinStore(settings, scope)), File(app.cacheDir, "http"))
+    val http = HttpStack(ArchieTrust.create(app, SettingsPinStore(settings, scope)), File(app.cacheDir, "http"))
     private val rest = RestCaller(http, serverUrl)
     val api = ArchieApi(rest)
 
