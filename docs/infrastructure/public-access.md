@@ -221,6 +221,11 @@ whatever the client sent, so the deletion is not merely redundant — it destroy
 
 Also note `admin off` means **`systemctl reload caddy` always fails**; restart instead.
 
+**`last_seen` lags.** It is batched and only written on the first public request after a
+60-second window, so a device that has just connected can still show `—`. That is bookkeeping,
+not evidence: check Caddy's access log for `client_common_name` to see who actually
+authenticated.
+
 **A live WebSocket leaves no access-log entry.** Caddy writes the entry when a request
 *completes*, so an open WebSocket is invisible there and its absence does not mean it failed.
 The backend logs acceptance immediately — `"WebSocket /api/orchestrator/chat" [accepted]` in
@@ -295,6 +300,18 @@ A passphrase *file* rather than a settings field is deliberate: the A300M runs u
 nobody typing into it, and the file sits in the same app-private storage as the private key it
 unlocks.
 
+**Fire OS blocks even that directory for the shell.** `adb push` to
+`/sdcard/Android/data/<pkg>/files` is "Permission denied" on Fire OS (API 30), though it works on
+stock Android 15. For a debuggable build, go through `run-as` instead:
+
+```bash
+adb push <name>.p12  /data/local/tmp/archie-device.p12
+adb push <name>.pass /data/local/tmp/archie-device.pass
+adb shell "run-as <package> sh -c 'cat /data/local/tmp/archie-device.p12 > files/archie-device.p12 \
+                                && cat /data/local/tmp/archie-device.pass > files/archie-device.pass'"
+adb shell rm -f /data/local/tmp/archie-device.*
+```
+
 Confirm it took — this is the step that fails quietly:
 
 ```bash
@@ -338,6 +355,18 @@ certutil -d sql:$HOME/.pki/nssdb -V -n "<server cert>" -u V   # server auth
 ```
 
 Chrome reads the database at startup, so quit it completely and reopen.
+
+### Setting the address on the TV
+
+The TV app is tv-material, which ignores `input tap`: navigate with `KEYCODE_DPAD_*` +
+`KEYCODE_DPAD_CENTER` and read the screen with `adb exec-out screencap -p`, since `uiautomator`
+exposes no focused node for this Compose UI. **Settings → Connection → Enter address** opens the
+Fire TV system IME, which *does* accept taps — type with `adb shell input text` and then tap
+"Avançar"/"Next" **by its bounds**. Do not send `KEYCODE_ENTER`: it presses whichever on-screen
+key currently has focus and appends a stray character.
+
+Entering an address on the TV **replaces** the server list rather than adding to it, so the
+tailnet entry is lost. Re-enter it by hand if you want the fallback there.
 
 ### Trust order
 
