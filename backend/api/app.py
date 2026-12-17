@@ -23,11 +23,12 @@ from manager.store import SessionStore
 
 from .connections import ConnectionManager
 from .guard import RequestGuardMiddleware, TrustedCORSMiddleware
+from .public_gate import PublicAccessMiddleware
 from .content_watcher import ContentWatcher
 from .indexer import HistoryIndexer, MemoryWatcher
 from .open_sessions import OpenSessionsStore
 from .pool import SessionPool
-from .routes import accounts, agents, auth, browser, chat, config, debug, mcp, memory, orchestrator, scripts, sessions, skills, transcribe, tv, uploads, visualizations, voice
+from .routes import accounts, agents, auth, browser, chat, config, debug, mcp, memory, orchestrator, public, scripts, sessions, skills, transcribe, tv, uploads, visualizations, voice
 
 logger = logging.getLogger(__name__)
 
@@ -314,6 +315,12 @@ def create_app() -> FastAPI:
     # server) can read the guard's 403 detail.
     app.add_middleware(RequestGuardMiddleware)
     app.add_middleware(TrustedCORSMiddleware)
+    # The public (non-tailnet) door (api/public_gate.py): requests Caddy marked as
+    # arriving from the internet must present a provisioned device — a client
+    # certificate, or a bearer token for the enrolment fallback. Added last so it
+    # runs first, in front of the guard, CORS and every route and static mount.
+    # Tailnet and loopback requests are not inspected at all.
+    app.add_middleware(PublicAccessMiddleware)
 
     app.include_router(sessions.router)
     app.include_router(chat.router)
@@ -323,6 +330,7 @@ def create_app() -> FastAPI:
     app.include_router(voice.router)
     app.include_router(mcp.router)
     app.include_router(config.router)
+    app.include_router(public.router)
     app.include_router(skills.router)
     app.include_router(agents.router)
     app.include_router(uploads.router)
