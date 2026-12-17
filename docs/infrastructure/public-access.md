@@ -221,6 +221,11 @@ whatever the client sent, so the deletion is not merely redundant — it destroy
 
 Also note `admin off` means **`systemctl reload caddy` always fails**; restart instead.
 
+**A live WebSocket leaves no access-log entry.** Caddy writes the entry when a request
+*completes*, so an open WebSocket is invisible there and its absence does not mean it failed.
+The backend logs acceptance immediately — `"WebSocket /api/orchestrator/chat" [accepted]` in
+`logs/backend.log` — so check there.
+
 **Diagnosing a client that will not authenticate:** TLS handshake failures are logged at DEBUG
 and are invisible at the default INFO, so a client silently failing to present a certificate
 leaves no trace at all. Add `debug` to the global options block, reproduce, then take it out —
@@ -270,18 +275,37 @@ three apps call `ArchieTrust.create(app, pins)`, so moving the phone and TV onto
 is configuration rather than new code. Both additions are optional and silent — an app with no
 bundle behaves exactly as before, which is what keeps the tailnet clients untouched.
 
-The bundle goes in app-private storage, staged through Downloads because `adb push` cannot write
-to `filesDir` without `run-as`:
+The bundle goes in app-private storage, staged through the app's own external directory because
+`adb push` cannot write to `filesDir` without `run-as`:
 
 ```bash
-adb push <name>.p12  /sdcard/Download/archie-device.p12
-adb push <name>.pass /sdcard/Download/archie-device.pass
+D=/sdcard/Android/data/<package>/files
+adb shell mkdir -p $D
+adb push <name>.p12  $D/archie-device.p12
+adb push <name>.pass $D/archie-device.pass
 # next launch moves both into filesDir and deletes the staged copies
 ```
+
+**Not `/sdcard/Download`.** Scoped storage has made it unreadable to apps since Android 10, and
+it fails by looking *empty* rather than by raising — so the import silently does nothing and the
+device comes up with no identity. `ArchieTrust` still checks Downloads as a fallback, because on
+the A300M (API 21, legacy storage) that is the only path that works.
 
 A passphrase *file* rather than a settings field is deliberate: the A300M runs unattended with
 nobody typing into it, and the file sits in the same app-private storage as the private key it
 unlocks.
+
+Confirm it took — this is the step that fails quietly:
+
+```bash
+adb logcat -d | grep ArchieTrust
+#   imported archie-device.p12 from /storage/emulated/0/Android/data/<pkg>/files
+#   client identity: <name>
+```
+
+Then point the app at the public address in **Settings → Connection → Add server**
+(`https://<public-ip>`) and tap the new row to make it current. Add rather than edit: keeping the
+tailnet entry costs nothing and is the way back if the public door ever breaks.
 
 Client bundles are **never** committed to this repository: they contain a device private key and
 this repository is public. They live in the private context repo.
