@@ -6,6 +6,7 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocketFactory
@@ -86,14 +87,27 @@ fun Throwable.untrustedCertificate(): UntrustedServerCertificateException? {
 /**
  * TOFU trust for `https`/`wss` servers (spec 14 §4.3, decision E-6: cleartext stays the default).
  *
- * Composite [X509TrustManager]: system trust first, then an exact SPKI pin match for that host.
- * The hostname check accepts a pinned leaf too (self-signed certs often lack an IP SAN).
- * The flow: a connect fails with [UntrustedServerCertificateException] → the UI shows
- * [CertificateInfo] → the user confirms → [trust] stores the pin → reconnect succeeds.
+ * Composite [X509TrustManager], tried in order: system trust, then Archie's private CA if the
+ * app supplied one, then an exact SPKI pin match for that host. The hostname check accepts a
+ * pinned leaf too (self-signed certs often lack an IP SAN). The TOFU flow: a connect fails with
+ * [UntrustedServerCertificateException] → the UI shows [CertificateInfo] → the user confirms →
+ * [trust] stores the pin → reconnect succeeds.
+ *
+ * [archieCa] is what lets the public (non-tailnet) door work without a TOFU prompt on every
+ * certificate renewal, and it is the *only* thing that makes the A300M able to connect at all:
+ * Android 5.0's trust store predates every current root. Build it with
+ * [ArchiePki.trustManagerFor]. It is an addition to system trust, never a replacement — a
+ * server presenting a publicly-valid certificate still validates the normal way.
+ *
+ * [clientKeyManagers] carry this device's client certificate ([ArchiePki.keyManagersFor]).
+ * They are offered only when the server asks for one, so leaving them set costs nothing on
+ * connections that do not use mutual TLS.
  */
 class TrustStore(
     private val pins: PinStore,
     private val system: X509TrustManager = systemTrustManager(),
+    private val archieCa: X509TrustManager? = null,
+    private val clientKeyManagers: Array<KeyManager>? = null,
 ) {
     fun modeFor(serverUrl: String): TrustMode = when {
         !UrlScheme.isSecure(serverUrl) -> TrustMode.CLEARTEXT
@@ -113,7 +127,7 @@ class TrustStore(
     fun tlsFor(hostPort: String): Tls {
         val tm = trustManager(hostPort)
         val ctx = SSLContext.getInstance("TLS")
-        ctx.init(null, arrayOf(tm), null)
+        ctx.init(clientKeyManagers, arrayOf(tm), null)
         val defaultVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
         val verifier = HostnameVerifier { host, session ->
             if (defaultVerifier.verify(host, session)) return@HostnameVerifier true
@@ -142,7 +156,15 @@ class TrustStore(
                 system.checkServerTrusted(chain, authType)
                 return
             } catch (_: CertificateException) {
-                // fall through to the pin
+                // fall through to Archie's CA, then the pin
+            }
+            if (archieCa != null) {
+                try {
+                    archieCa.checkServerTrusted(chain, authType)
+                    return
+                } catch (_: CertificateException) {
+                    // fall through to the pin
+                }
             }
             val leaf = chain.firstOrNull() ?: throw CertificateException("empty chain")
             val info = CertificateInfo.of(leaf)
@@ -154,7 +176,8 @@ class TrustStore(
             throw UntrustedServerCertificateException(hostPort, info, changed = pin != null)
         }
 
-        override fun getAcceptedIssuers(): Array<X509Certificate> = system.acceptedIssuers
+        override fun getAcceptedIssuers(): Array<X509Certificate> =
+            system.acceptedIssuers + (archieCa?.acceptedIssuers ?: emptyArray())
     }
 
     companion object {
