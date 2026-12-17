@@ -226,6 +226,35 @@ unlocks.
 Client bundles are **never** committed to this repository: they contain a device private key and
 this repository is public. They live in the private context repo.
 
+### Desktop Chrome on Linux
+
+Chrome's own certificate manager **cannot do this correctly**, and fails silently. Its
+"Trust this certificate for identifying websites" checkbox writes the NSS trust flags `C,,`,
+which make the CA trusted for verifying *servers* but not as an acceptable issuer for *client*
+certificates — so Chrome never offers the client certificate and the connection just fails. The
+UI offers no way to set the missing flag.
+
+Write the NSS database directly instead. The tools live in `libnss3-tools`; if you lack root,
+unpack the package locally rather than installing it:
+
+```bash
+cd /tmp && apt-get download libnss3-tools && dpkg -x libnss3-tools_*.deb /tmp/nsstools
+export PATH=/tmp/nsstools/usr/bin:$PATH
+
+# CT = trusted CA for SSL servers (C) *and* for SSL client authentication (T).
+certutil -d sql:$HOME/.pki/nssdb -A -t "CT,C,C" -n "Archie Root CA" -i ca.crt.pem
+pk12util -d sql:$HOME/.pki/nssdb -i devices/<name>.p12 -W '<passphrase>'
+```
+
+Verify before blaming the browser — these two must both say "certificate is valid":
+
+```bash
+certutil -d sql:$HOME/.pki/nssdb -V -n "<name>" -u C   # client auth
+certutil -d sql:$HOME/.pki/nssdb -V -n "<server cert>" -u V   # server auth
+```
+
+Chrome reads the database at startup, so quit it completely and reopen.
+
 ### Trust order
 
 `TrustStore` tries system trust, then Archie's CA, then the existing TOFU pin. Purely additive —
