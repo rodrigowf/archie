@@ -159,12 +159,19 @@ async def enroll(body: EnrollRequest, request: Request, response: Response) -> R
 
     token = secrets.token_urlsafe(TOKEN_BYTES)
     match["used"] = now.isoformat(timespec="seconds")
+
+    # A device may legitimately hold both credentials — the iPad presents its
+    # certificate on the HTTP/2 connection REST uses, but WebKit does not
+    # present one on the separate connection it opens for the WebSocket, so
+    # that half falls back to this token. Enrolling must not quietly discard
+    # the certificate it already had.
+    previous = next((d for d in data["devices"] if d["name"] == match["name"]), {})
     data["devices"] = [d for d in data["devices"] if d["name"] != match["name"]]
     data["devices"].append({
         "name": match["name"],
         "token_sha256": sha256_hex(token),
-        "cert_fingerprint": None,
-        "created": now.isoformat(timespec="seconds"),
+        "cert_fingerprint": previous.get("cert_fingerprint"),
+        "created": previous.get("created") or now.isoformat(timespec="seconds"),
         "revoked": None,
         "last_seen": now.isoformat(timespec="seconds"),
         "last_ip": ip,

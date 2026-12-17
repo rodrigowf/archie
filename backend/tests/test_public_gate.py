@@ -260,3 +260,26 @@ def test_the_enrolment_page_is_reachable_without_a_device(client):
     resp = client.get("/enroll", headers={PUBLIC_HEADER: "1"})
     assert resp.status_code == 200
     assert "location.hash" in resp.text
+
+
+def test_enrolling_keeps_an_existing_client_certificate(client, registry_file):
+    """A device can hold both credentials.
+
+    The iPad presents its certificate on the HTTP/2 connection REST uses, but
+    WebKit opens a separate connection for the WebSocket and presents nothing
+    there, so that half needs the token. Enrolling must not discard the
+    certificate the device already had.
+    """
+    code = _add_code(registry_file, name="ipad")
+    resp = client.post("/api/public/enroll", json={"code": code}, headers={PUBLIC_HEADER: "1"})
+    assert resp.status_code == 200
+
+    device = [d for d in _read(registry_file)["devices"] if d["name"] == "ipad"][0]
+    assert device["cert_fingerprint"] == CERT_FP
+    assert device["token_sha256"]
+
+    # Both credentials now open the door.
+    assert client.get(PROBE_PATH, headers={PUBLIC_HEADER: "1", CERT_HEADER: CERT_FP}).status_code == 200
+    assert client.get(
+        PROBE_PATH, headers={PUBLIC_HEADER: "1"}, cookies={COOKIE_NAME: resp.cookies[COOKIE_NAME]}
+    ).status_code == 200
