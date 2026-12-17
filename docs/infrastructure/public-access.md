@@ -140,6 +140,60 @@ and you know immediately. A long-lived shared secret would have been used silent
 The code arrives in the URL **fragment**, which browsers never transmit, keeping it out of
 access logs and `Referer`. `HttpOnly` also stops Safari's ITP capping the cookie to seven days.
 
+## WebKit cannot do mutual TLS on a WebSocket
+
+Found on 2026-12-17 with an iPad mini 2 (iOS 12), and the reason there are two public ports.
+
+Safari presents the client certificate on the HTTP/2 connection it uses for REST, and every
+REST call succeeds. But **WebSocket does not exist over HTTP/2**, so the browser opens a
+*separate* HTTP/1.1 connection for it — and presents no certificate on that one. Caddy's
+handshake log shows both halves of the same page load:
+
+```
+port 4092  handshake OK, client cert presented   → HTTP/2, /api/sessions etc. all 200
+port 4076  handshake → "client didn't provide a certificate"
+```
+
+The app shows "Connection lost" while everything else works perfectly. Chrome does *not* have
+this problem — it presents the certificate on WebSocket connections and gets 101.
+
+Since the certificate cannot be presented at the TLS layer, such a client has to authenticate
+at the **HTTP** layer instead, with the enrolment cookie. That requires a listener which does
+not *require* a certificate, hence **port 8443**:
+
+| Port | Client auth | For |
+|---|---|---|
+| 443 | `require_and_verify` — no certificate, no HTTP | everything that can present one |
+| 8443 | `verify_if_given` — certificate optional but validated if offered | WebKit clients |
+
+`verify_if_given`, not `request`: a certificate that *is* offered must still be valid; only its
+absence falls through to the cookie. Keeping this on a second port means 443 goes on rejecting
+certless clients at the handshake for every other device, rather than weakening one door for all.
+
+### A device may hold both credentials, and usually must
+
+The iPad authenticates by **certificate** for REST and by **cookie** for the WebSocket. Enrolment
+therefore must not overwrite an existing `cert_fingerprint` — it did once, and the symptom was
+baffling (see below).
+
+### Why a cookie alone is not enough: Vite's `crossorigin`
+
+With the fingerprint lost, the iPad fell back to cookie-only and the app went **blank**. The
+access log explains it:
+
+```
+200   /  ·  /index.html  ·  /compat/  ·  /sw.js  ·  /api/debug/log
+401   /assets/index-*.js  ·  /assets/*.css  ·  fonts  ·  polyfills-legacy-*.js
+```
+
+HTML loads, JavaScript does not. Vite emits its asset tags with `crossorigin`, and Safari 12
+does not send cookies on those requests — so every `/assets/*` fetch arrives unauthenticated.
+A client certificate has no such problem, because it authenticates the whole connection and
+never involves cookie semantics.
+
+So on 8443 the certificate is still doing most of the work. The cookie covers exactly one thing:
+the WebSocket.
+
 ## Two Caddy behaviours that silently break this
 
 Both were found by testing, not by reading the config. Re-check them after any Caddyfile edit.
@@ -166,6 +220,12 @@ leaves the backend receiving nothing. A bare `header_up` is already a *set* and 
 whatever the client sent, so the deletion is not merely redundant — it destroys the stamp.
 
 Also note `admin off` means **`systemctl reload caddy` always fails**; restart instead.
+
+**Diagnosing a client that will not authenticate:** TLS handshake failures are logged at DEBUG
+and are invisible at the default INFO, so a client silently failing to present a certificate
+leaves no trace at all. Add `debug` to the global options block, reproduce, then take it out —
+that is how the WebKit behaviour above was found. Access logs are safe to leave on: Caddy
+redacts `Cookie` and `Authorization`.
 
 ## Switching it off
 
