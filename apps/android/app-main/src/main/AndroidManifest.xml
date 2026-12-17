@@ -35,7 +35,8 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Archie"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config">
 
         <!--
           Single Activity (spec 14 §2.8). Share target: SEND text, SEND / SEND_MULTIPLE files (old

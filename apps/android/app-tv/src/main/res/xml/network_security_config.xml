@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Archie TV (spec 15 §6.1): cleartext allowed, like :app-main's usesCleartextTraffic — the backend
-  is on the LAN (default ws://192.168.0.200:80). Self-signed https/wss servers are trusted per
-  certificate by the app's own TOFU TrustStore (OkHttp) and WebTrust (WebView), which do not go
-  through this file; everything else uses the system anchors.
+  may be a plain ws:// server on the LAN.
+
+  Archie's private CA is declared here, not only in code, because **WebView honours this file and
+  nothing else**. `onReceivedSslError` + `proceed()` applies to the main frame only: WebView hard
+  fails a *subresource* whose certificate it does not trust, whatever that callback returns. A
+  visualization would load its HTML and then fail every texture it fetched with
+  ERR_CERT_AUTHORITY_INVALID. Declaring the anchor makes the WebView trust the server natively.
+
+  This is additive — `system` stays first, so publicly-issued certificates validate as before, and
+  our CA only ever signs our own server. The app's TOFU TrustStore (OkHttp) and WebTrust (WebView
+  main frame) are unchanged and still handle self-signed servers per certificate.
 -->
 <network-security-config xmlns:tools="http://schemas.android.com/tools">
     <base-config
@@ -11,6 +19,7 @@
         tools:ignore="InsecureBaseConfiguration">
         <trust-anchors>
             <certificates src="system" />
+            <certificates src="@raw/archie_ca" />
         </trust-anchors>
     </base-config>
 </network-security-config>

@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ClientCertRequest
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -328,6 +329,12 @@ internal class TvWebViewClient(
     override fun onPageFinished(view: WebView, url: String) = base.onPageFinished(view, url)
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) = base.onReceivedError(view, request, error)
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) = base.onReceivedSslError(view, handler, error)
+
+    // Mutual TLS. This delegate forwards callbacks one by one, so anything added to
+    // ArchieWebViewClient must be added here too or WebViewClient's default silently wins —
+    // which for a certificate request means cancel(), i.e. ERR_BAD_SSL_CLIENT_AUTH_CERT.
+    override fun onReceivedClientCertRequest(view: WebView, request: ClientCertRequest) =
+        base.onReceivedClientCertRequest(view, request)
     override fun onUnhandledKeyEvent(view: WebView, event: KeyEvent) {
         if (!onUnhandledKey(event)) super.onUnhandledKeyEvent(view, event)
     }

@@ -88,11 +88,21 @@ class WebTrust(
         }
     }
 
-    /** Key and chain to answer a server's certificate request with, or null to decline. */
-    fun identityFor(url: String): Pair<PrivateKey, Array<X509Certificate>>? =
-        if (isSameOrigin(url)) clientIdentity() else null
+    /**
+     * Key and chain to answer a server's certificate request with, or null to decline.
+     *
+     * Matched on the host and port the request itself carries, **not** on `WebView.getUrl()`:
+     * during a certificate request the view's URL is often null or still the previous page, so
+     * matching on it declines the very request we mean to answer (`ERR_BAD_SSL_CLIENT_AUTH_CERT`).
+     */
+    fun identityForHost(host: String?, port: Int): Pair<PrivateKey, Array<X509Certificate>>? {
+        val server = Uri.parse(origin())
+        if (!host.equals(server.host, ignoreCase = true)) return null
+        if (port != effectivePort(server)) return null
+        return clientIdentity()
+    }
 
-    private fun effectivePort(u: Uri): Int = when {
+    internal fun effectivePort(u: Uri): Int = when {
         u.port != -1 -> u.port
         u.scheme.equals("https", ignoreCase = true) -> 443
         else -> 80
@@ -225,7 +235,7 @@ class ArchieWebViewClient(
      * `docs/infrastructure/public-access.md`.
      */
     override fun onReceivedClientCertRequest(view: WebView, request: ClientCertRequest) {
-        val identity = trust.identityFor(view.url ?: trust.origin())
+        val identity = trust.identityForHost(request.host, request.port)
         if (identity == null) request.cancel() else request.proceed(identity.first, identity.second)
     }
 
