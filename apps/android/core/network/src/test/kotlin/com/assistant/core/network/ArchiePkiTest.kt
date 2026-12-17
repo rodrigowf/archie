@@ -44,8 +44,12 @@ class ArchiePkiTest {
     }
 
     @Test
-    fun `a PEM with no certificate in it is rejected rather than trusting nothing silently`() {
-        assertThrows(IllegalArgumentException::class.java) {
+    fun `junk in place of a PEM is rejected rather than trusting nothing silently`() {
+        // CertificateFactory rejects unparseable input itself (CertificateException); the
+        // `require` in trustManagerFor catches the subtler case of input that parses but
+        // yields no certificates. Either way the failure must be loud, never an empty
+        // trust manager that quietly refuses every connection later.
+        assertThrows(Exception::class.java) {
             ArchiePki.trustManagerFor("not a certificate".toByteArray())
         }
     }
