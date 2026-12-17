@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,6 +55,8 @@ import com.assistant.archie.tv.theme.TvTheme
 import com.assistant.core.conversation.NoticeKind
 import com.assistant.core.conversation.PermissionState
 import com.assistant.core.conversation.UserOrigin
+import com.assistant.core.conversation.QuestionState
+import com.assistant.core.conversation.QuestionItem
 import com.assistant.core.design.components.Spinner
 import com.assistant.core.design.components.ToolIconTile
 import com.assistant.core.design.components.ToolStatusIcon
@@ -263,6 +266,42 @@ private fun ChatItemView(
             // Read-only: the surface toggles; the card's own header click is unreachable by focus.
             toolCards.Card(item, kind, {}, Modifier.fillMaxWidth())
         }
+        // QU-2 fallback: the timeline's record of a question. The answering control is the
+        // inline card above the composer (InlineCardUi.Question), not this.
+        is ChatItem.Question -> Block(onClick = {}, modifier = gap.then(modifier).fillMaxWidth(), container = c.surfaceContainer, longPress = press) {
+            val q = item.block.card
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    ArchieIcons.Help,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = when (q.state) {
+                        QuestionState.PENDING -> ArchieTheme.extended.warning.color
+                        QuestionState.ANSWERED -> ArchieTheme.extended.success.color
+                        QuestionState.EXPIRED -> c.onSurfaceVariant
+                    },
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    q.questions.firstOrNull()?.header ?: "Question",
+                    style = TvTheme.type.labelLarge, color = c.onSurface, maxLines = 1,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    when (q.state) {
+                        QuestionState.PENDING -> "Waiting for an answer"
+                        QuestionState.ANSWERED -> (q.answers.values.firstOrNull()?.joinToString(", ")
+                            ?: "Answered") + responder(q.responder)
+                        QuestionState.EXPIRED -> "Expired"
+                    },
+                    style = TvTheme.type.bodyMedium, color = c.onSurfaceVariant, maxLines = 1,
+                )
+            }
+            q.questions.firstOrNull()?.question?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, style = TvTheme.type.bodyMedium, color = c.onSurfaceVariant)
+            }
+        }
         is ChatItem.Permission -> Block(onClick = {}, modifier = gap.then(modifier).fillMaxWidth(), container = c.surfaceContainer, longPress = press) {
             val b = item.block
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -395,6 +434,32 @@ private fun InlineCardItem(card: InlineCardUi, onAction: (ChatAction) -> Unit, m
                 TvButton("Approve", { onAction(ChatAction.AgentApproval(a.localId, a.requestId, true)) }, Modifier.testTag("agent-approve"), icon = ArchieIcons.Check, enabled = !card.answered)
             }
         }
+        is InlineCardUi.Question -> QuestionActionCard(
+            questions = card.card.questions,
+            answered = card.answered,
+            readOnly = readOnly,
+            subtitle = null,
+            testTag = "card-question",
+            modifier = modifier,
+        ) { question, label ->
+            onAction(ChatAction.Question(card.card.requestId, mapOf(question to listOf(label))))
+        }
+        is InlineCardUi.AgentQuestionCard -> QuestionActionCard(
+            questions = card.question.questions,
+            answered = card.answered,
+            readOnly = readOnly,
+            subtitle = "Agent session ${card.question.localId.take(8)}",
+            testTag = "card-agent-question",
+            modifier = modifier,
+        ) { question, label ->
+            onAction(
+                ChatAction.AgentQuestion(
+                    card.question.localId,
+                    card.question.requestId,
+                    mapOf(question to listOf(label)),
+                )
+            )
+        }
         is InlineCardUi.Stall -> ActionCard(
             container = x.warning.colorContainer,
             content = x.warning.onColorContainer,
@@ -435,6 +500,56 @@ private fun InlineCardItem(card: InlineCardUi, onAction: (ChatAction) -> Unit, m
 }
 
 /** Mockup `.pc`: icon, title + body (and a plan, capped), buttons at the end. */
+/**
+ * An `AskUserQuestion` the agent is blocked inside until it is answered (QU-1 / QU-8).
+ *
+ * One D-pad button per option, which covers the single-select `choice` kind — the only shape a
+ * remote control can answer well. Multi-select, free text and numbers have no sensible 10-foot
+ * control, so the card shows the question and says where to answer it rather than pretending.
+ * Only the first question is answerable here; the rest are listed so the screen is not lying
+ * about what is pending.
+ */
+@Composable
+private fun QuestionActionCard(
+    questions: List<QuestionItem>,
+    answered: Boolean,
+    readOnly: Boolean,
+    subtitle: String?,
+    testTag: String,
+    modifier: Modifier,
+    onAnswer: (question: String, label: String) -> Unit,
+) {
+    val c = TvTheme.colors
+    val first = questions.firstOrNull()
+    val extra = (questions.size - 1).coerceAtLeast(0)
+    val answerable = first != null && !first.multiSelect &&
+        first.options.isNotEmpty() && (first.kind == null || first.kind == "choice")
+
+    ActionCard(
+        container = c.secondaryContainer,
+        content = c.onSecondaryContainer,
+        icon = ArchieIcons.Help,
+        title = first?.header ?: "A question for you",
+        body = listOfNotNull(
+            subtitle,
+            first?.question,
+            if (extra > 0) "+$extra more question(s)" else null,
+            if (!answerable && first != null) "Answer this one from the phone or the web app." else null,
+        ).joinToString(" · ").ifEmpty { null },
+        modifier = modifier.testTag(testTag),
+    ) {
+        if (readOnly || first == null || !answerable) return@ActionCard
+        if (answered) Text("Answer sent…", style = TvTheme.type.labelLarge)
+        first.options.forEach { option ->
+            TvButton(
+                option.label,
+                { onAnswer(first.question, option.label) },
+                enabled = !answered,
+            )
+        }
+    }
+}
+
 @Composable
 private fun ActionCard(
     container: Color,
