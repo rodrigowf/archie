@@ -17,11 +17,14 @@ import java.io.File
  * Two files in the app's private storage, pushed together:
  *
  * ```
- * adb push <name>.p12 /sdcard/Download/archie-device.p12
- * adb push <name>.pass /sdcard/Download/archie-device.pass   # the PKCS#12 passphrase
+ * D=/sdcard/Android/data/<package>/files
+ * adb push <name>.p12  $D/archie-device.p12
+ * adb push <name>.pass $D/archie-device.pass   # the PKCS#12 passphrase
  * ```
  *
- * then moved into `filesDir` by [importFromDownloads] on next launch. A passphrase file rather
+ * then moved into `filesDir` by [importStaged] on next launch. Use the app's own external
+ * directory, not `/sdcard/Download`: scoped storage has made Downloads unreadable to apps
+ * since Android 10, and it fails by looking empty rather than by raising. A passphrase file rather
  * than a settings field is deliberate: the A300M's whole point is that it runs unattended with
  * no one typing into it, and the file is already inside app-private storage, which is where the
  * private key lives anyway.
@@ -59,10 +62,13 @@ object ArchieTrust {
     }
 
     private fun loadIdentity(context: Context) = try {
-        importFromDownloads(context)
+        importStaged(context)
         val bundle = File(context.filesDir, BUNDLE)
         val pass = File(context.filesDir, PASSPHRASE)
         if (!bundle.exists() || !pass.exists()) {
+            // Say so. A device with no identity simply cannot use the public door,
+            // and silence here is indistinguishable from "it worked".
+            Log.i(TAG, "no client identity installed; the public door will refuse this device")
             null
         } else {
             val password = pass.readText().trim().toCharArray()
@@ -77,23 +83,31 @@ object ArchieTrust {
     }
 
     /**
-     * Move a bundle dropped in Downloads into private storage, then delete the copies.
+     * Move a staged bundle into private storage, then delete the staged copy.
      *
-     * `adb push` cannot write to `filesDir` without `run-as`, which is awkward on a release
-     * build and absent on Android 5. Staging through Downloads is the route that works on every
-     * device here.
+     * `adb push` cannot write to `filesDir` without `run-as`, so the bundle has to be staged
+     * somewhere both adb and the app can reach. Two locations, tried in order:
+     *
+     *  1. **`getExternalFilesDir`** — `/sdcard/Android/data/<pkg>/files/`. The app owns it, so no
+     *     permission is involved and it works on every modern Android.
+     *  2. **`/sdcard/Download`** — only reachable on legacy-storage devices (the A300M, API 21).
+     *     Scoped storage silently makes `exists()` false here from Android 10 onwards, which is
+     *     a failure mode worth knowing: it looks exactly like "no bundle was staged".
      */
-    private fun importFromDownloads(context: Context) {
-        val downloads = File("/sdcard/Download")
+    private fun importStaged(context: Context) {
+        val sources = listOfNotNull(context.getExternalFilesDir(null), File("/sdcard/Download"))
         for (name in listOf(BUNDLE, PASSPHRASE)) {
-            val staged = File(downloads, name)
-            if (!staged.exists()) continue
-            try {
-                File(context.filesDir, name).writeBytes(staged.readBytes())
-                staged.delete()
-                Log.i(TAG, "imported $name from Downloads")
-            } catch (e: Exception) {
-                Log.w(TAG, "could not import $name", e)
+            for (dir in sources) {
+                val staged = File(dir, name)
+                if (!staged.exists()) continue
+                try {
+                    File(context.filesDir, name).writeBytes(staged.readBytes())
+                    staged.delete()
+                    Log.i(TAG, "imported $name from $dir")
+                    break
+                } catch (e: Exception) {
+                    Log.w(TAG, "could not import $name from $dir", e)
+                }
             }
         }
     }
