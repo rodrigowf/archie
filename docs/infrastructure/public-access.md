@@ -368,6 +368,37 @@ key currently has focus and appends a stray character.
 Entering an address on the TV **replaces** the server list rather than adding to it, so the
 tailnet entry is lost. Re-enter it by hand if you want the fallback there.
 
+### WebViews need the CA declared, not just trusted in code
+
+Visualizations and memory pages render in a `WebView`, which has **its own network stack** and
+consults the system trust store — `TrustStore`/`ArchieTrust` do not apply to it at all. Three
+separate things are required, and the first one is the only one that covers a whole page:
+
+1. **`network_security_config` must declare the CA.** This is the only mechanism WebView honours
+   for *subresources*. `onReceivedSslError` + `proceed()` governs the **main frame only**: a page
+   will load its HTML and JavaScript and then fail every image, font and fetch it makes with
+   `ERR_CERT_AUTHORITY_INVALID`. Both `:app-main` and `:app-tv` declare it:
+
+   ```xml
+   <trust-anchors>
+       <certificates src="system" />
+       <certificates src="@raw/archie_ca" />
+   </trust-anchors>
+   ```
+
+2. **`onReceivedClientCertRequest` must answer with the device identity**, or the WebView declines
+   by default and the handshake fails against `require_and_verify`
+   (`ERR_BAD_SSL_CLIENT_AUTH_CERT`). Match on the **request's own host and port** — during a
+   certificate request `WebView.getUrl()` is often null or still the previous page, and matching
+   on it declines the very request you meant to answer, with the same error string.
+
+3. **Check every delegating `WebViewClient`.** `TvWebViewClient` forwards callbacks one at a time;
+   anything added to `ArchieWebViewClient` and not forwarded there silently gets
+   `WebViewClient`'s default, which for a certificate request is `cancel()`.
+
+`WebTrust.allowsCertificate` still accepts a leaf signed by the CA, which covers the main frame
+and keeps the existing TOFU pin path working. It is not sufficient on its own.
+
 ### Trust order
 
 `TrustStore` tries system trust, then Archie's CA, then the existing TOFU pin. Purely additive —
