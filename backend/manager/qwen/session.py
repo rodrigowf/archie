@@ -38,7 +38,13 @@ from .._ssh import (
     probe_host_reachable,
     resolve_remote_cli_path,
 )
-from .._proc import process_tree, reap_descendants, signal_group
+from .._proc import (
+    DEFAULT_SUBPROCESS_STREAM_LIMIT,
+    process_tree,
+    read_stream_line,
+    reap_descendants,
+    signal_group,
+)
 from ..base_session import BaseSessionManager, TurnAbandoned
 from ..config import ManagerConfig
 from ..memory_context import memory_instructions
@@ -509,6 +515,7 @@ class QwenSessionManager(BaseSessionManager):
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
                 env=env,
+                limit=DEFAULT_SUBPROCESS_STREAM_LIMIT,
                 # Own process group, so interrupt/kill reach the whole CLI.
                 start_new_session=True,
             )
@@ -639,7 +646,7 @@ class QwenSessionManager(BaseSessionManager):
         events_received = 0
 
         async def _read_one_line() -> bytes | None:
-            return await proc.stdout.readline()
+            return await read_stream_line(proc.stdout)
 
         while True:
             now = loop.time()
@@ -1023,7 +1030,7 @@ class QwenSessionManager(BaseSessionManager):
             return
         try:
             while True:
-                line = await proc.stderr.readline()
+                line = await read_stream_line(proc.stderr)
                 if not line:
                     return
                 text = line.decode("utf-8", errors="replace").rstrip()

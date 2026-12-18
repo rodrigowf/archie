@@ -27,6 +27,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from .._proc import read_stream_line
+
 logger = logging.getLogger(__name__)
 
 NotificationHandler = Callable[[str, dict[str, Any]], None]
@@ -116,7 +118,7 @@ class CodexRpc:
         """Read loop.  Returns at EOF; never raises for a malformed line."""
         try:
             while True:
-                line = await self._reader.readline()
+                line = await read_stream_line(self._reader)
                 if not line:
                     return
                 text = line.decode("utf-8", errors="replace").strip()

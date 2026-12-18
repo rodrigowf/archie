@@ -56,6 +56,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .._proc import (
+    DEFAULT_SUBPROCESS_STREAM_LIMIT as _STREAM_LIMIT,
+    read_stream_line,
+)
 from .._ssh import (
     RemoteCommand,
     RemoteHostUnreachableError,
@@ -104,9 +108,6 @@ _TURN_ABANDON_S = 240.0
 _CONNECT_TIMEOUT_S = 60.0       # initialize + thread/start (first spawn can be slow)
 _REQUEST_TIMEOUT_S = 30.0
 _INTERRUPT_WAIT_S = 10.0
-# app-server lines can be large (thread/resume echoes the thread; we pass
-# excludeTurns, but command output and diffs still arrive in one line).
-_STREAM_LIMIT = 64 * 1024 * 1024
 _REPLAY_BUFFER_SIZE = 500
 
 # Fixed per-process overrides (see module docstring).
@@ -448,7 +449,7 @@ class CodexSessionManager(BaseSessionManager):
         assert proc.stderr is not None
         try:
             while True:
-                line = await proc.stderr.readline()
+                line = await read_stream_line(proc.stderr)
                 if not line:
                     return
                 text = line.decode("utf-8", errors="replace").rstrip()

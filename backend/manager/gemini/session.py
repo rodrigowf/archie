@@ -208,9 +208,11 @@ def _error_from_stderr(lines: list[str], rc: int | None) -> str:
 
 # Process-tree helpers are shared with the Qwen harness (manager._proc).
 from .._proc import (  # noqa: E402
+    DEFAULT_SUBPROCESS_STREAM_LIMIT as _STREAM_LIMIT,
     descendants as _descendants,
     proc_table as _proc_table,
     process_tree as _process_tree,
+    read_stream_line as _read_stream_line,
     reap_descendants as _reap_descendants,
     signal_group as _signal_group,
     signal_survivors as _signal_survivors,
@@ -595,6 +597,7 @@ class GeminiSessionManager(BaseSessionManager):
                 stderr=asyncio.subprocess.PIPE,
                 cwd=cwd,
                 env=env,
+                limit=_STREAM_LIMIT,
                 # Own process group: interrupt/kill reach the CLI and the
                 # shell commands it runs, nothing else.
                 start_new_session=True,
@@ -726,7 +729,7 @@ class GeminiSessionManager(BaseSessionManager):
         assert proc.stderr is not None
         try:
             while True:
-                line = await proc.stderr.readline()
+                line = await _read_stream_line(proc.stderr)
                 if not line:
                     return
                 text = line.decode("utf-8", errors="replace").rstrip()
@@ -787,7 +790,7 @@ class GeminiSessionManager(BaseSessionManager):
             return out
 
         async def _read_one_line() -> bytes:
-            return await proc.stdout.readline()
+            return await _read_stream_line(proc.stdout)
 
         while True:
             now = loop.time()

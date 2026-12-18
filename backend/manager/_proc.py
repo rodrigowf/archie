@@ -16,13 +16,58 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import inspect
 import logging
 import os
 import signal
 import time
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+# ── Subprocess I/O streams ───────────────────────────────────────────────
+
+DEFAULT_SUBPROCESS_STREAM_LIMIT = 64 * 1024 * 1024  # 64 MiB (asyncio default is 64 KiB)
+
+
+async def read_stream_line(reader: Any) -> bytes:
+    """Read a line from *reader* without failing on lines longer than limit.
+
+    Standard ``StreamReader.readline()`` raises ``LimitOverrunError``
+    (surfaced as ``ValueError: Separator is found, but chunk is longer than limit``)
+    whenever a line exceeds the reader's configured buffer limit (which defaults
+    to only 64 KiB in Python asyncio).  Large tool results, file dumps, diffs, or
+    JSON-RPC events from CLI harnesses (Gemini, Qwen, Codex) easily exceed 64 KiB,
+    causing turns to abort with an uncaught ValueError.
+
+    If *reader* supports ``readuntil`` and ``read`` (like real ``asyncio.StreamReader``),
+    this catches ``LimitOverrunError`` and incrementally drains chunks until newline or EOF.
+    If *reader* is a duck-typed test double implementing only ``readline``, falls back to that.
+    """
+    if not isinstance(reader, asyncio.StreamReader) and not inspect.iscoroutinefunction(
+        getattr(reader, "readuntil", None)
+    ):
+        return await reader.readline()
+
+    chunks: list[bytes] = []
+    while True:
+        try:
+            line = await reader.readuntil(b"\n")
+            if chunks:
+                chunks.append(line)
+                return b"".join(chunks)
+            return line
+        except asyncio.IncompleteReadError as e:
+            if chunks:
+                chunks.append(e.partial)
+                return b"".join(chunks)
+            return e.partial
+        except asyncio.LimitOverrunError as e:
+            n = e.consumed if e.consumed > 0 else 1
+            chunk = await reader.read(n)
+            chunks.append(chunk)
 
 
 def process_alive(pid: int) -> bool:

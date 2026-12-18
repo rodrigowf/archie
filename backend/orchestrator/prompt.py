@@ -597,8 +597,14 @@ Sessions inherit their settings from `assistant_config.json` — the same file t
 - **Verify writes** — after updating any memory file, confirm nothing was accidentally omitted"""
 
 
-def _format_message(msg: dict[str, Any]) -> str | None:
-    """Render a single Anthropic-format message as a Markdown line.
+def _format_message(
+    msg: dict[str, Any],
+    call_id_to_name: dict[str, str] | None = None,
+) -> str | None:
+    """Render a single Anthropic-format message as Markdown lines.
+
+    Separates natural assistant speech from tool calls and tool results, so
+    models don't imitate bracketed tool syntax as spoken dialogue.
 
     Returns None for empty messages that shouldn't appear in the transcript.
     """
@@ -613,7 +619,9 @@ def _format_message(msg: dict[str, Any]) -> str | None:
     if not isinstance(content, list):
         return None
 
-    parts: list[str] = []
+    lines: list[str] = []
+    text_parts: list[str] = []
+
     for block in content:
         if not isinstance(block, dict):
             continue
@@ -621,21 +629,38 @@ def _format_message(msg: dict[str, Any]) -> str | None:
         if btype == "text":
             text = block.get("text", "").strip()
             if text:
-                parts.append(text)
+                text_parts.append(text)
         elif btype == "tool_use":
-            parts.append(f"[used tool: {block.get('name', '?')}]")
+            if text_parts:
+                lines.append(f"**{label}:** {' '.join(text_parts)}")
+                text_parts = []
+            tool_name = block.get("name", "?")
+            tool_args = block.get("input", {})
+            try:
+                args_json = json.dumps(tool_args, ensure_ascii=False)
+            except Exception:
+                args_json = str(tool_args)
+            lines.append(f'**Assistant (tool call):** {{"name": "{tool_name}", "arguments": {args_json}}}')
         elif btype == "tool_result":
+            if text_parts:
+                lines.append(f"**{label}:** {' '.join(text_parts)}")
+                text_parts = []
             result_content = block.get("content", "")
             if isinstance(result_content, list):
                 result_content = " ".join(
                     b.get("text", "") for b in result_content
                     if isinstance(b, dict) and b.get("type") == "text"
                 )
-            # Tool-result payloads have already been clipped upstream by
-            # truncate_tool_results(); pass them through as-is.
-            parts.append(f"[tool result: {result_content}]")
+            result_str = str(result_content).strip()
+            cid = block.get("tool_use_id") or block.get("tool_call_id")
+            tool_name = block.get("name") or (call_id_to_name.get(cid) if call_id_to_name and cid else None)
+            header = f"**Tool Result ({tool_name}):**" if tool_name else "**Tool Result:**"
+            lines.append(f"{header} {result_str}")
 
-    return f"**{label}:** {' '.join(parts)}" if parts else None
+    if text_parts:
+        lines.append(f"**{label}:** {' '.join(text_parts)}")
+
+    return "\n".join(lines) if lines else None
 
 
 def _history_section(
@@ -663,8 +688,19 @@ def _history_section(
         if recent_messages:
             lines.append("\n### Recent Messages")
 
+    call_id_to_name: dict[str, str] = {}
     for msg in recent_messages or []:
-        formatted = _format_message(msg)
+        content = msg.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    cid = block.get("id") or block.get("tool_call_id")
+                    name = block.get("name")
+                    if cid and name:
+                        call_id_to_name[cid] = name
+
+    for msg in recent_messages or []:
+        formatted = _format_message(msg, call_id_to_name=call_id_to_name)
         if formatted:
             lines.append(formatted)
 

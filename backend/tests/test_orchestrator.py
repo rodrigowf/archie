@@ -988,6 +988,59 @@ class TestPromptBuilder:
         )
         assert "Provider-Specific Memory" not in prompt
 
+    def test_history_formatting_separates_tool_calls_from_speech(self):
+        """Tool calls must appear on their own lines as JSON objects, never
+        inlined into the assistant speech line as bracketed [used tool: ...] text."""
+        from orchestrator.prompt import build_system_prompt
+        from orchestrator.config import OrchestratorConfig
+
+        recent_messages = [
+            {"role": "user", "content": "List the active sessions please."},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Let me check the open sessions."},
+                    {
+                        "type": "tool_use",
+                        "id": "call_abc123",
+                        "name": "list_agent_sessions",
+                        "input": {},
+                    },
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "call_abc123",
+                        "content": '{"sessions": [{"id": "s1"}]}',
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": "You have one session named s1 active.",
+            },
+        ]
+
+        config = OrchestratorConfig(memory_path="/tmp/nonexistent")
+        prompt = build_system_prompt(
+            config,
+            context={},
+            recent_messages=recent_messages,
+        )
+
+        assert "## Recent Conversation History" in prompt
+        # Verify speech line is clean of bracketed tool text
+        assert "**Assistant:** Let me check the open sessions." in prompt
+        assert "[used tool:" not in prompt
+
+        # Verify structured tool call and tool result lines
+        assert '**Assistant (tool call):** {"name": "list_agent_sessions", "arguments": {}}' in prompt
+        assert '**Tool Result (list_agent_sessions):** {"sessions": [{"id": "s1"}]}' in prompt
+        assert "**Assistant:** You have one session named s1 active." in prompt
+
 
 # ---------------------------------------------------------------------------
 # Agent loop tests

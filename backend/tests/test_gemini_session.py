@@ -1035,3 +1035,44 @@ class TestThinkingTail:
         thinking = [e for e in events if isinstance(e, ThinkingComplete)]
         assert thinking[0].text == "Listing\nrun ls"
         assert [e.text for e in events if isinstance(e, ThinkingDelta)] == ["Listing\nrun ls"]
+
+    @pytest.mark.asyncio
+    async def test_send_handles_lines_exceeding_streamreader_limit(self):
+        """A line longer than the standard 64 KiB StreamReader limit must not crash
+        with ValueError: Separator is found, but chunk is longer than limit."""
+        sm = GeminiSessionManager(local_id="local")
+        await sm.start()
+
+        # Build a large line (> 70 KiB) containing a valid assistant text delta
+        large_text = "A" * 80_000
+        large_event = _assistant_delta_event(large_text)
+        lines = [
+            json.dumps(_init_event(sm.sdk_session_id)).encode() + b"\n",
+            json.dumps(large_event).encode() + b"\n",
+            json.dumps(_result_event()).encode() + b"\n",
+        ]
+
+        # Use an actual asyncio.StreamReader with default 64 KiB limit
+        # to prove read_stream_line handles chunk overrun without raising ValueError
+        sr = asyncio.StreamReader(limit=65536)
+        for line in lines:
+            sr.feed_data(line)
+        sr.feed_eof()
+
+        proc = _make_fake_proc([])
+        proc.stdout = sr
+
+        with patch(
+            "manager.gemini.session.asyncio.create_subprocess_exec",
+            AsyncMock(return_value=proc),
+        ):
+            events = [ev async for ev in sm.send("hi")]
+        await sm.stop()
+
+        deltas = [e for e in events if isinstance(e, TextDelta)]
+        assert len(deltas) == 1
+        assert deltas[0].text == large_text
+        turn_completes = [e for e in events if isinstance(e, TurnComplete)]
+        assert len(turn_completes) == 1
+        assert not turn_completes[0].is_error
+
