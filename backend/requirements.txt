@@ -30,3 +30,8 @@ watchfiles>=1.0.0
 pytest>=8.0.0
 pytest-asyncio>=0.24.0
 pytest-timeout>=2.3.0
+
+# Gemini Live voice — Vertex AI ADC auth (google-auth) and token refresh (requests).
+# AI Studio uses httpx (already above); Vertex needs google.auth for ADC.
+google-auth>=2.20.0
+requests>=2.28.0
