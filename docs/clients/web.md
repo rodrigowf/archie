@@ -3,7 +3,7 @@ name: web
 category: archie/clients
 tags: [web, react, vite, zustand, safari-12, ipad, compat-build, remote-console, low-end, deploy]
 created: 2026-04-14
-modified: 2026-11-12
+modified: 2026-12-19
 summary: apps/web — React 18 + Vite web client; one source tree, main build at / and Safari 12 build at /compat/.
 source: curated (consolidated from memory notes assistant/devices/frontend-compat.md, assistant/infrastructure/repo_layout_cutover_2026_10.md, assistant/infrastructure/features_and_integrations_summary.md §3–4, auto-memory feedback_always_build_both_frontends.md, feedback_stale_web_build_voice_symptom.md, project_frontend_refactor_2026_10_03.md; verified against code 2026-10-06)
 references:
@@ -33,7 +33,7 @@ package with **one source tree and two builds**:
 | Build | Config | Output | Served at | Targets |
 |---|---|---|---|---|
 | main | `vite.config.main.ts` | `apps/web/dist/` | `/` | Chrome/Edge 109+, Firefox 115+, Safari/iOS 15.4+, Samsung 21+ |
-| compat | `vite.config.compat.ts` | `apps/web/dist-compat/` | `/compat/` | Safari 12 / iOS 12 (the iPad mini 2) — legacy SystemJS chunks only |
+| compat | `vite.config.compat.ts` | `apps/web/dist-compat/` | `/compat/` | Safari 12 / iOS 12 (the iPad mini 2) — legacy SystemJS chunks only; also strips `crossorigin` from the asset tags, because Safari 12 withholds cookies from those requests and the iPad authenticates by cookie ([public-access.md](../infrastructure/public-access.md)) |
 
 Stack: React **18.3.1** on both builds (so both run the same runtime and the same tests),
 Vite 8 + `@vitejs/plugin-react`, the compat build adds `@vitejs/plugin-legacy`, state in

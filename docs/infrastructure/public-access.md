@@ -176,23 +176,40 @@ The iPad authenticates by **certificate** for REST and by **cookie** for the Web
 therefore must not overwrite an existing `cert_fingerprint` — it did once, and the symptom was
 baffling (see below).
 
-### Why a cookie alone is not enough: Vite's `crossorigin`
+### Safari 12 withholds cookies from Vite's `crossorigin` assets
 
-With the fingerprint lost, the iPad fell back to cookie-only and the app went **blank**. The
-access log explains it:
+A cookie-only client went **blank** until 2026-12-19. The access log showed why:
 
 ```
 200   /  ·  /index.html  ·  /compat/  ·  /sw.js  ·  /api/debug/log
 401   /assets/index-*.js  ·  /assets/*.css  ·  fonts  ·  polyfills-legacy-*.js
 ```
 
-HTML loads, JavaScript does not. Vite emits its asset tags with `crossorigin`, and Safari 12
-does not send cookies on those requests — so every `/assets/*` fetch arrives unauthenticated.
-A client certificate has no such problem, because it authenticates the whole connection and
-never involves cookie semantics.
+HTML loads, JavaScript does not. Vite emits its asset tags with `crossorigin`. Per spec that
+still sends credentials for a *same-origin* URL, but **Safari 12 does not** — so every
+`/assets/*` fetch arrived unauthenticated and was refused. A client certificate has no such
+problem: it authenticates the whole connection and never involves cookie semantics.
 
-So on 8443 the certificate is still doing most of the work. The cookie covers exactly one thing:
-the WebSocket.
+**Fixed in the compat build** (`apps/web/vite.config.compat.ts`): a small plugin strips the
+attribute. That build exists only for Safari 12, which is also the only browser with the bug, so
+the attribute buys nothing there and costs the entire app. The main build keeps it. Nothing is
+exempted from the gate — an unauthenticated request for those same assets still gets 401; the
+browser simply now sends the credential it already held.
+
+Two things to know if you touch this:
+
+* **Strip it in `closeBundle`, not `transformIndexHtml`.** `@vitejs/plugin-legacy` injects its own
+  `<script crossorigin>` tags after any `transformIndexHtml` hook you can register, so an earlier
+  hook silently does nothing and the count stays unchanged.
+* **`integrity` would need it.** Subresource Integrity requires `crossorigin`; stripping it would
+  disable SRI silently. Neither build emits `integrity`, so nothing relies on it today — re-check
+  if that ever changes.
+
+Consequence worth planning around: a device can now run on **either** credential alone. That
+matters because WebKit stopped offering the iPad's client certificate on 2026-12-19 — the profile
+was still installed (CA trust comes from it, and TLS kept succeeding) but every request logged
+`NO-CERT`. A device whose certificate silently stops being offered now degrades to the cookie
+instead of breaking.
 
 ## Two Caddy behaviours that silently break this
 
